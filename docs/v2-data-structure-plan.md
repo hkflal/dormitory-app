@@ -79,7 +79,7 @@ Type-specific detail：
 ### Invoice uniqueness and human issuance
 
 - Invoice uniqueness 由 `(invoice_sequence_scope, normalized_reference_number)` 定義；scope 必須在 schema freeze 前由 field audit 確認。
-- `invoice_number_registry` 以 transaction 原子保留已確認的 key，避免兩名 admin 同時建立相同 invoice number。
+- 若採用 proposed Supabase/PostgreSQL schema，`financial_ledger` 的 partial unique index 會在確認 transaction 內原子保留 `(invoice_sequence_id, normalized_reference_number)`；不另設一份可漂移的 registry table。若最終仍用 Firestore，才需要等價的 transaction registry document。
 - 號碼正規化只處理大小寫、首尾空白和已批准的分隔符規則，不可把兩個原本不同的號碼誤合併。
 - Reminder 可建議 next expected number 和開票日期，但只有人按下確認後才會建立 `financial_ledger` invoice entry。
 - Historical auto-generated invoices 保留 provenance，不會因關閉 automation 而刪除。

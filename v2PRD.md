@@ -4,7 +4,7 @@
 - Date: 2026-08-19
 - Development branch: `codex/v2-data-structure`
 - Legacy baseline: upstream `main`
-- Related documents: `CONTEXT.md`, `docs/v2-data-structure-plan.md`, `docs/backup-2026-08-19.md`
+- Related documents: `CONTEXT.md`, `docs/v2-data-structure-plan.md`, `docs/v2-database-schema.md`, `docs/v2-supabase-schema.sql`, `docs/v2-supabase-schema-smoke.sql`, `docs/backup-2026-08-19.md`
 
 ## 1. Product summary
 
@@ -66,7 +66,7 @@ Invoices, deposits, utility-payment documents, receipt URLs, and older `financia
 
 ## 4. Non-goals for the first v2 release
 
-- Replacing Firebase solely for architectural preference.
+- Cutting production over from Firebase before the approved migration, parity, and rollback gates pass.
 - Automatically correcting ambiguous historical issue dates or payment dates.
 - Allowing an LLM or OCR result to write confirmed financial data without human approval.
 - Hard-deleting legacy records during the first migration.
@@ -207,7 +207,7 @@ Acceptance criteria:
 Create clear module boundaries:
 
 - domain rules for money, dates, statuses, and invariants;
-- Firestore repositories/adapters;
+- canonical repositories plus legacy Firestore read adapters;
 - rent ledger and reporting services;
 - document intake and matching services;
 - CSV export service;
@@ -236,7 +236,7 @@ Stage 2 parity gate:
 
 #### 7.3.1 Read-only discovery report
 
-Before defining the final physical Firestore schema, produce an inventory containing:
+Before freezing the final physical Supabase/PostgreSQL schema, produce a read-only inventory of the legacy Firestore data containing:
 
 - collection and document counts;
 - every field name, observed type, null/missing rate, and example-safe value shape;
@@ -250,7 +250,7 @@ Before defining the final physical Firestore schema, produce an inventory contai
 
 #### 7.3.2 Candidate logical entities
 
-The v2 model must support these logical entities. Physical collection design remains a technical-design decision after the audit.
+The v2 model must support these logical entities. The proposed physical design is now documented as a Supabase/PostgreSQL schema, but the platform decision remains subject to review and the legacy field audit.
 
 - Resident
 - Client Company
@@ -276,7 +276,7 @@ The v2 model must support these logical entities. Physical collection design rem
 
 This model must support dashboard BI, upload intake, payment matching, CSV export, legacy traceability, and future correction workflows without reintroducing overloaded `invoices` records.
 
-The proposed P0 physical source is one `financial_ledger` collection for confirmed invoice/deposit/utility-payment entries. Invoice Detail is a view of the invoice entry plus its type-specific fields, not a second independently editable amount/reference/date record. A migration compatibility adapter may read legacy `invoices` and financial collections, but v2 must not dual-write canonical financial values to both legacy and v2 collections.
+The proposed P0 physical source is one `financial_ledger` table for confirmed invoice/deposit/utility-payment entries, with one-to-one type-specific detail tables. Invoice Detail is a view of the invoice entry plus its type-specific fields, not a second independently editable amount/reference/date record. A migration compatibility adapter may read legacy `invoices` and financial collections, but v2 must not dual-write canonical financial values to both legacy and v2 stores.
 
 #### 7.3.3 Naming and type rules
 
@@ -298,7 +298,7 @@ The proposed P0 physical source is one `financial_ledger` collection for confirm
 
 Stage 3 reconciliation gate:
 
-- Migration runs first against Emulator or a separate Firebase test project.
+- Migration runs first against a local/test Supabase project using a copy of the verified Firebase export; Stage 1 legacy behavior tests may still use the Firebase Emulator.
 - The migration is deterministic and idempotent: a second run produces no extra records or changes.
 - Physical document counts may change because of normalization or deduplication, but the canonical business row set, money totals, date coverage, and relationships must remain equivalent.
 - Compare legacy and v2 by overall total, month, property, client company, resident, charge type, invoice status, payment status, and currency.
@@ -380,14 +380,14 @@ Type-specific fields appear after type selection. Invoice requires sequence scop
 #### 7.5.2 Auth and confirmation workflow
 
 1. User opens Quick Upload directly or through the QR code.
-2. If unauthenticated, Firebase Auth runs first and then returns the user to Quick Upload.
+2. If unauthenticated, the configured v2 Auth flow runs first and then returns the user to Quick Upload. The proposed Supabase implementation uses Supabase Auth.
 3. User enters the common fields manually or uploads/captures a file.
 4. Deterministic parsing/OCR may prefill suggestions; an optional free/local or free-tier LLM may suggest mappings.
 5. The page validates required fields, amount/date format, file hash, reference uniqueness, likely duplicates, and invoice anomaly rules.
 6. User reviews the exact ledger row and attachment links that would be created.
 7. A non-admin authenticated uploader submits `pending_review`; no Financial Ledger row is created yet.
 8. An admin/finance confirmer reviews and explicitly confirms or rejects the submission. An admin's own submission still requires a final confirmation step.
-9. Confirmation transactionally creates one Financial Ledger entry, attachment/audit links, invoice registry reservation where applicable, and any non-blocking anomaly flags.
+9. Confirmation transactionally creates one Financial Ledger entry, attachment/audit links, enforces the invoice sequence/reference unique key, and creates any non-blocking anomaly flags.
 10. The submission records the resulting ledger ID and cannot be confirmed a second time.
 
 The page also supports a same-type batch of at least 20 files. Shared values may be applied across selected rows, but every row keeps independent validation, confirmation, success/failure, and idempotency state.
@@ -489,7 +489,7 @@ Optional P1 export: XLSX with frozen header/index/primary-key columns and readab
 - A confirmed invoice is unique by `(sequence_scope, normalized_reference_number)`.
 - Reserve the uniqueness key in the same transaction that creates the confirmed Financial Ledger invoice entry.
 - Normalization handles only approved case, whitespace, and separator rules and always preserves the original reference for display.
-- Editing an issued invoice reference uses a dedicated audited correction action that atomically releases/reserves registry keys and reruns anomaly checks.
+- Editing an issued invoice reference uses a dedicated audited correction action that atomically checks the permanent sequence/reference unique key and reruns anomaly checks. A previously used number remains reserved by its void/superseded row.
 - Direct deletion is unavailable; an incorrect invoice becomes `void` or `superseded` with a reason and replacement link where applicable.
 
 #### 7.8.2 P0 anomaly rules
@@ -567,7 +567,7 @@ Synchronization rules:
 
 Acceptance criteria:
 
-- Firestore Rules and server-side authorization both reject non-admin ledger reads, edits, and exports.
+- PostgreSQL RLS and server-side authorization both reject non-admin ledger reads, edits, and exports. If Firebase remains in any transitional path, its Rules must enforce the equivalent boundary.
 - Editing a common field updates the table and Invoice Detail consistently after save, with one audit event.
 - A stale editor cannot overwrite a newer version.
 - For any selected period/cutoff, ledger invoice totals, Invoice Detail totals, and dashboard issued totals reconcile to zero unexplained difference.
@@ -602,7 +602,7 @@ For every refactor or migration candidate, compare:
 
 ### 8.3 Release protection
 
-- Development and tests use Emulator or a separate test project.
+- Development and tests use the Firebase Emulator for legacy characterization and a local/separate Supabase project for the proposed canonical schema.
 - Production reads used for diagnosis or shadow comparison must not trigger page-side writes.
 - Production migration requires a new backup, restore rehearsal, dry-run report, rollback plan, and explicit approval.
 - Migration is copy-forward and reversible during the acceptance window; legacy source records remain available.
@@ -619,7 +619,7 @@ Deliverables:
 - characterization tests for legacy calculations and exports;
 - invoice numbering/sequence-scope audit and anomaly-rule fixture set;
 - baseline reconciliation report format;
-- Emulator or separate test-project setup.
+- Firebase Emulator plus local/separate Supabase test-project setup.
 
 Exit gate: baseline can be reproduced without writing to production.
 
@@ -653,7 +653,7 @@ Deliverables:
 
 - approved canonical field and entity mapping;
 - approved Invoice Sequence Scope and reference-normalization rules;
-- proposed `financial_ledger`, invoice registry, reminder, anomaly, submission, attachment, and audit schemas;
+- proposed `financial_ledger`, invoice unique-index, reminder, anomaly, submission, attachment, and audit schemas;
 - duplicate/orphan/data-quality review queues;
 - deterministic, idempotent migration scripts;
 - before/after reconciliation by all required dimensions;
@@ -705,7 +705,7 @@ Exit gate: explicit user approval. Only then may v2 be merged or deployed.
 - Enforce role-based access for financial data, file previews, exports, corrections, and migrations.
 - Require server-side admin authorization for Financial Ledger and exports; hiding controls in the UI is not sufficient.
 - QR codes never contain credentials, privileged data, or an authorization bypass.
-- Storage paths and Firestore rules must prevent cross-user or unauthenticated access.
+- Private Storage policies, PostgreSQL RLS, and server-side authorization must prevent cross-user or unauthenticated access; transitional Firebase paths require equivalent Rules.
 - Never expose service-account credentials in the client or repository.
 - Log sensitive exports and financial mutations without logging document contents or secrets.
 
@@ -737,7 +737,7 @@ Required automated suites:
 - unit tests for money, date overlap, cutoff, status transitions, allocation, and KPI invariants;
 - property-based tests generating rent/payment combinations and asserting invariants;
 - characterization tests for legacy outputs;
-- contract tests for Firestore adapters and CSV schema;
+- contract tests for canonical repositories, legacy Firestore adapters, and CSV schema;
 - invoice uniqueness, concurrent confirmation, sequence-gap, amount-outlier, date-alignment, anomaly resolve/reopen, and reminder-only tests;
 - Financial Ledger authorization, inline edit, version conflict, audit, and Invoice Detail reconciliation tests;
 - migration dry-run, idempotency, duplicate, orphan, and rollback tests;
@@ -776,7 +776,7 @@ Required manual acceptance:
 | Uploaded file duplicated or linked wrongly | SHA-256 plus business-key checks, final change preview, idempotency key |
 | CSV leaks sensitive data | Reuse screen authorization, log exports, restrict columns by role |
 | Stopping automation misses expected invoices | Surface upcoming uninvoiced charges and reminders without creating invoice records |
-| Two admins confirm the same invoice number | Atomic sequence-scope/reference registry transaction; one succeeds, one gets a conflict |
+| Two admins confirm the same invoice number | Transactional sequence-scope/reference unique index; one succeeds, one gets a conflict |
 | Sequence gap is legitimate | Flag for review; resolve by linking void/reserved evidence or recording an approved explanation |
 | Amount anomaly threshold produces noise | Versioned configurable rules, severity, expected context, and human false-positive decision |
 | Real-time inline edits overwrite each other | Version field and optimistic concurrency with comparison UI |
@@ -796,6 +796,7 @@ The draft currently assumes:
 - Payment advice is evidence pending confirmation, not proof that a payment should immediately be marked paid.
 - A remote LLM is optional and disabled unless privacy and provider configuration are approved.
 - The first migration is copy-forward and preserves legacy records instead of renaming collections in place.
+- Supabase/PostgreSQL is the proposed v2 canonical store because invoice uniqueness, relationships, RLS, and reconciliation can be enforced transactionally. Airtable, if used, is a one-way review surface rather than a second editable source of truth.
 
 Before Stage 3 schema freeze, confirm:
 
@@ -806,6 +807,7 @@ Before Stage 3 schema freeze, confirm:
 - supported currencies and handling of overpayments/prepayments;
 - file retention period and permitted LLM/OCR processing location;
 - whether utility screenshots represent bills, payment evidence, or both in current operations;
+- final approval of Supabase as the v2 canonical store and whether any read-only Airtable mirror is needed;
 - the final priority order of P1 business-intelligence metrics.
 
 ## 15. Definition of v2 done
