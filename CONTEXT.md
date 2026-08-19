@@ -30,6 +30,18 @@ _Avoid_: Invoice amount, projected income
 A billing document that has been explicitly confirmed and issued for one or more charges.
 _Avoid_: Future charge, auto-generated record, payment request
 
+**Invoice Sequence Scope**:
+The contract, client-company series, or other approved numbering boundary within which invoice reference numbers must be unique and sequential.
+_Avoid_: Global sequence, invoice prefix
+
+**Invoice Issuance Reminder**:
+A notice that an invoice is expected to be prepared by a human. It is not an invoice, draft invoice, or reserved financial record.
+_Avoid_: Auto-generated invoice, pending invoice
+
+**Invoice Anomaly**:
+A review signal that an invoice may be duplicated, missing from a sequence, inconsistent in amount, or misaligned in dates. It is not proof that the invoice is wrong.
+_Avoid_: Invalid invoice, automatic correction
+
 **Deposit**:
 A refundable or recoverable amount held against a resident, contract, or property arrangement; it is not rent income.
 _Avoid_: Rent, deposit invoice
@@ -37,6 +49,10 @@ _Avoid_: Rent, deposit invoice
 **Utility Expense**:
 A cost for a property and billing period, supported by a bill or payment record.
 _Avoid_: Property rent, invoice
+
+**Utility Payment**:
+A confirmed payment of a utility expense, with its own reference, payment date, amount, and supporting evidence.
+_Avoid_: Utility expense, utility invoice
 
 **Payment Advice**:
 A document or message suggesting that a payment was made. It is evidence awaiting operator confirmation, not the payment record itself.
@@ -50,11 +66,27 @@ _Avoid_: Payment advice, invoice
 The explicit assignment of all or part of a payment to one or more charges or invoices.
 _Avoid_: Payment match, paid status
 
+**Reference Number**:
+The human-facing identifier printed on or assigned to a financial document. For an invoice ledger entry, it is the invoice number.
+_Avoid_: Document ID, database ID
+
+**Submitted By**:
+The authenticated user account that uploaded or manually submitted a financial record. It is immutable provenance and is distinct from the user who later confirms or edits the record.
+_Avoid_: Counterparty, confirmed by, last edited by
+
 ## Records and reporting
 
 **Attachment**:
 A stored file with a declared document type, source, checksum, and links to the business records it supports.
 _Avoid_: Receipt URL, document field
+
+**Financial Ledger Entry**:
+A confirmed administrative record for an invoice, deposit, or utility payment, with a reference number, entry date, submitted-by identity, amount, and remarks.
+_Avoid_: General ledger posting, payment advice, uploaded file
+
+**Quick Upload Submission**:
+An authenticated draft containing a selected financial type, common fields, and optional attachment while it awaits validation or confirmation.
+_Avoid_: Ledger entry, confirmed invoice
 
 **Cutoff**:
 The date and time through which issued, received, outstanding, and other time-sensitive metrics are calculated.

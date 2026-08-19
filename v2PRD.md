@@ -8,7 +8,7 @@
 
 ## 1. Product summary
 
-Dormitory Management v2 will replace inconsistent financial calculations and fragmented document handling with one traceable operational system. The release must fix the dashboard first, then refactor the code and clean the database without silently changing approved business results. It will also add decision-ready business intelligence, confirmed batch document upload, and consistent CSV export across all user-facing tables.
+Dormitory Management v2 will replace inconsistent financial calculations and fragmented document handling with one traceable operational system. The release must fix the dashboard first, then refactor the code and clean the database without silently changing approved business results. It will also add invoice-integrity monitoring, an admin Financial Ledger, decision-ready business intelligence, authenticated Quick Upload, and consistent human-readable export across admin data tables.
 
 The central product rule is that a rent charge, an issued invoice, a payment, and a supporting file are different business records. v2 must link them explicitly instead of treating fields on one `invoices` document as interchangeable evidence.
 
@@ -43,6 +43,14 @@ Receipts and contract documents can be uploaded in isolated screens, but there i
 
 The current dashboard emphasizes totals but does not consistently expose cutoff, source scope, aging, property/company drill-down, data quality, or the rows behind each metric. Some pages have one-off CSV exports, but export is not available consistently across all tables or date ranges.
 
+### 2.6 Invoice issuance and integrity are not controlled as one lifecycle
+
+The current system has several automatic invoice-generation paths but no single uniqueness boundary, reminder-only workflow, or durable anomaly review. Duplicate references, missing numbers such as a jump from `Z004` to `Z006`, unusual amount changes such as `$3,300` to `$300`, and misaligned coverage dates can pass through without one consistent review queue.
+
+### 2.7 Financial records do not have one admin register
+
+Invoices, deposits, utility-payment documents, receipt URLs, and older `financials`/`financial_records` collections are fragmented. Admin users need one real-time editable register with shared fields, type-specific validation, complete edit history, and a direct link to every invoice-detail and dashboard calculation that relies on it.
+
 ## 3. Goals
 
 1. Make the dashboard mathematically consistent and traceable to underlying rows.
@@ -50,9 +58,11 @@ The current dashboard emphasizes totals but does not consistently expose cutoff,
 3. Refactor without changing behavior outside explicitly approved corrections.
 4. Clean naming, types, duplicates, and broken references through a reversible v2 migration.
 5. Add useful business intelligence with drill-down and visible data quality.
-6. Add a quick upload center with batch intake, extraction suggestions, validation, and human confirmation.
-7. Eliminate automatic creation of invoice records and hidden scheduled renewals.
-8. Enable safe CSV download with a selectable data span for every user-facing table.
+6. Guarantee invoice reference uniqueness within an approved sequence scope and surface anomalies for human review.
+7. Remind users when invoices are due to be issued without creating invoice records automatically.
+8. Add an admin-only real-time Financial Ledger for invoices, deposits, and utility payments.
+9. Add authenticated Quick Upload with QR access, validation, optional extraction suggestions, and human confirmation.
+10. Enable safe, human-readable export and refined index/frozen-column behavior across admin data tables.
 
 ## 4. Non-goals for the first v2 release
 
@@ -61,6 +71,7 @@ The current dashboard emphasizes totals but does not consistently expose cutoff,
 - Allowing an LLM or OCR result to write confirmed financial data without human approval.
 - Hard-deleting legacy records during the first migration.
 - Rebuilding payroll, HR, accounting, or banking systems.
+- Treating the P0 Financial Ledger as a double-entry accounting general ledger.
 - Deploying, migrating production data, or merging to `main` without a separate release approval.
 
 ## 5. Users and core jobs
@@ -68,7 +79,9 @@ The current dashboard emphasizes totals but does not consistently expose cutoff,
 ### Finance operator
 
 - Confirm what was invoiced, received, unpaid, and overdue as of a selected cutoff.
-- Upload payment advice and invoices, verify extracted fields, and allocate payments.
+- Generate invoices only after reviewing reminders and validation warnings.
+- Edit confirmed invoice, deposit, and utility-payment entries in the Financial Ledger with a visible audit trail.
+- Upload payment advice and financial documents, verify extracted fields, and allocate payments.
 - Export filtered data for reconciliation or accounting work.
 
 ### Operations manager
@@ -79,7 +92,13 @@ The current dashboard emphasizes totals but does not consistently expose cutoff,
 ### Administrator / data steward
 
 - Review duplicate candidates, unresolved legacy records, imports, and audit history.
+- Review invoice anomalies and close a flag only with a human decision and note.
 - Run migration rehearsal and reconciliation without writing to production.
+
+### Authenticated uploader
+
+- Open Quick Upload from a QR code, sign in, choose the required common fields, attach a file if available, and submit for confirmation.
+- See whether the submission is draft, pending review, confirmed, or rejected without receiving admin ledger access.
 
 ## 6. Product principles and invariants
 
@@ -129,6 +148,26 @@ Unallocated prepayments, overpayments, deposits, management fees, utilities, and
 
 Every v2 record created from legacy data must retain its legacy collection and document ID. Every merge, import, confirmation, status transition, allocation, and correction must create an audit event with actor, timestamp, before/after values, and reason.
 
+### 6.6 Human invoice issuance and uniqueness
+
+- A reminder is not an invoice and cannot change invoice counts or issued amounts.
+- Only an explicit human confirmation may create a confirmed invoice record.
+- Invoice references are unique within an approved Invoice Sequence Scope and are reserved atomically at confirmation time.
+- A number suggestion may assist the user but cannot save, issue, or reserve an invoice automatically.
+
+### 6.7 Financial Ledger boundaries
+
+- The P0 Financial Ledger contains only confirmed `invoice`, `deposit`, and `utility_payment` entries.
+- Payments and Payment Allocations remain separate records; the ledger cannot infer that an invoice was paid.
+- The UI label `By whom` means the authenticated user who submitted/uploaded the record. It is auto-filled from Auth, immutable, and separate from confirmer and later editor identities.
+- Unconfirmed Quick Upload data is a submission, not a ledger entry.
+
+### 6.8 Anomaly flags are review evidence
+
+- An anomaly is a signal for review, not an automatic declaration that an invoice is wrong.
+- The system may flag or reopen an anomaly automatically, but it cannot correct invoice data automatically.
+- Human unflagging changes the anomaly status and records reviewer, time, and note; it never deletes the detection history.
+
 ## 7. Functional requirements
 
 ### FR-1 — Correct dashboard rent KPIs
@@ -158,6 +197,9 @@ Acceptance criteria:
 - On the first day of a month, the issued card does not automatically show the whole month's receivable.
 - Deposits and non-rent items do not enter rent cards.
 - Dashboard, Payment Details, rent details, drill-down, and CSV produce the same totals for the same query contract.
+- Invoice Detail and its matching Financial Ledger entry have the same normalized reference, type, amount, currency, entry/issue dates, status, and source links.
+- The sum of Invoice Detail rows inside the selected dashboard query equals the dashboard issued amount to the cent; any excluded row has a visible exclusion reason.
+- Every financial dashboard metric has a named detail source and drill-down whose included row total equals the metric to the cent. Deposit and utility metrics reconcile to their own ledger types rather than being mixed into invoice rent totals.
 - Known legacy uncertainty is visible; the interface never replaces it with a misleading zero or full-issued value.
 
 ### FR-2 — Refactor and codebase cleanup
@@ -222,12 +264,19 @@ The v2 model must support these logical entities. Physical collection design rem
 - Payment
 - Payment Allocation
 - Payment Advice
+- Financial Ledger Entry
+- Invoice Sequence Scope
+- Invoice Issuance Reminder
+- Invoice Anomaly
+- Quick Upload Submission
 - Attachment
 - Import Batch
 - Audit Event
 - Reporting Snapshot, only when derived snapshots are demonstrably needed
 
 This model must support dashboard BI, upload intake, payment matching, CSV export, legacy traceability, and future correction workflows without reintroducing overloaded `invoices` records.
+
+The proposed P0 physical source is one `financial_ledger` collection for confirmed invoice/deposit/utility-payment entries. Invoice Detail is a view of the invoice entry plus its type-specific fields, not a second independently editable amount/reference/date record. A migration compatibility adapter may read legacy `invoices` and financial collections, but v2 must not dual-write canonical financial values to both legacy and v2 collections.
 
 #### 7.3.3 Naming and type rules
 
@@ -281,6 +330,7 @@ P0 insights for v2 release:
 - utility expense trend by property and utility type;
 - deposit amounts held, due, returned, and unresolved;
 - data-quality indicators: duplicate candidates, orphaned links, missing issue/payment dates, unallocated payments, and unmatched files.
+- invoice-integrity indicators: open anomalies by severity/rule, missing sequence numbers, unresolved amount/date warnings, and reminders due for human issuance.
 
 P1 insights after P0 accuracy is accepted:
 
@@ -297,105 +347,105 @@ BI requirements:
 - Comparisons use the same cutoff semantics on both periods.
 - Incomplete or unknown data is shown as a quality warning, not silently treated as zero.
 - Dashboard numbers and exported data reconcile to the same canonical reporting service.
+- Dashboard invoice totals reconcile against both Invoice Detail and confirmed Financial Ledger invoice entries with zero unexplained difference.
 
-### FR-5 — Quick file upload center
+### FR-5 — Authenticated Quick Upload and QR access
 
-Add a persistent `Quick Upload` entry in the main navigation and relevant table screens.
+Add a mobile-friendly `Quick Upload` page in the main navigation and expose a QR code that opens the same route. The QR code contains only the route and optional harmless UI defaults; it contains no authentication token, user identifier, financial reference, or privileged data.
 
-Supported P0 document types:
+P0 Financial Ledger types are exactly:
 
-- payment advice;
-- utility bill or utility payment screenshot;
-- deposit invoice;
-- normal rent invoice;
-- receipt / proof of payment;
-- other supporting document with manual classification.
+- `invoice`;
+- `deposit`;
+- `utility_payment` (UI may display “Utility payment”; do not store the ambiguous abbreviation `Utpayment`).
 
-#### 7.5.1 Batch workflow
+Payment advice, receipt, and other files may still be attached to an existing invoice/payment workflow, but they do not create a fourth Financial Ledger type in P0.
 
-1. User selects one document type for the batch.
-2. User drops or chooses multiple files of that same type.
-3. The system validates extension, MIME signature, size, duplicate hash, and basic readability.
-4. The system extracts candidate fields using deterministic parsing/OCR first.
-5. An optional free/local or free-tier LLM may suggest field mappings and a document-specific form.
-6. Each file shows the source preview, extracted value, confidence, validation result, and matching candidates.
-7. User edits and confirms each item or applies a reviewed shared value across selected files.
-8. The system presents a final change preview, including records and links that will be created or updated.
-9. Permanent Storage upload and confirmed Firestore writes occur only after explicit confirmation.
-10. Each file receives an attachment record, SHA-256, source metadata, links, and audit event.
+#### 7.5.1 Common entry form
 
-The P0 flow must support at least 20 files in one same-type batch, with independent success/failure state per file and the ability to save an unconfirmed draft.
+The user chooses or confirms:
 
-#### 7.5.2 Required confirmation fields
+- `reference_number`;
+- `date`, stored as canonical `entry_date`;
+- `type`: `invoice`, `deposit`, or `utility_payment`;
+- `amount`, stored as integer minor units;
+- `currency`;
+- `remarks`;
+- optional file/camera attachment.
 
-Payment advice:
+The form displays `by_who` as a read-only Auth-derived field stored as `submitted_by_user_id`, together with a readable display-name/email snapshot and submission time. It cannot be typed or changed by the uploader.
 
-- payment date;
-- payment reference;
-- payer / client company;
-- currency and total amount;
-- suggested invoice numbers;
-- per-invoice allocation amount;
-- unallocated remainder;
-- duplicate and amount-mismatch warnings.
+Type-specific fields appear after type selection. Invoice requires sequence scope, coverage dates, issue/due dates, and relevant resident/company/property/contract links. Deposit and utility-payment fields follow the definitions in `docs/v2-data-structure-plan.md`.
 
-Utility document:
+#### 7.5.2 Auth and confirmation workflow
 
-- property;
-- utility type and provider;
-- account or reference number;
-- bill/coverage period;
-- amount, currency, due date, and paid date where present;
-- whether the file is a bill, payment proof, or both.
+1. User opens Quick Upload directly or through the QR code.
+2. If unauthenticated, Firebase Auth runs first and then returns the user to Quick Upload.
+3. User enters the common fields manually or uploads/captures a file.
+4. Deterministic parsing/OCR may prefill suggestions; an optional free/local or free-tier LLM may suggest mappings.
+5. The page validates required fields, amount/date format, file hash, reference uniqueness, likely duplicates, and invoice anomaly rules.
+6. User reviews the exact ledger row and attachment links that would be created.
+7. A non-admin authenticated uploader submits `pending_review`; no Financial Ledger row is created yet.
+8. An admin/finance confirmer reviews and explicitly confirms or rejects the submission. An admin's own submission still requires a final confirmation step.
+9. Confirmation transactionally creates one Financial Ledger entry, attachment/audit links, invoice registry reservation where applicable, and any non-blocking anomaly flags.
+10. The submission records the resulting ledger ID and cannot be confirmed a second time.
 
-Deposit invoice:
-
-- invoice number;
-- resident, contract, or property link;
-- deposit type;
-- issue date, amount, and currency;
-- held/paid/returned status where supported by evidence.
-
-Normal invoice:
-
-- invoice number;
-- client company, contract, and resident links;
-- rent or other charge type;
-- coverage start/end;
-- issue date, due date, amount, and currency;
-- status and supporting file.
+The page also supports a same-type batch of at least 20 files. Shared values may be applied across selected rows, but every row keeps independent validation, confirmation, success/failure, and idempotency state.
 
 #### 7.5.3 LLM safety and fallback
 
 - LLM output is a suggestion, never a confirmed value.
-- The UI must show the source text/region behind each suggested field where possible.
+- The UI shows the source text/region behind a suggestion where possible.
 - Low-confidence or conflicting values remain blank or visibly unresolved; the system does not guess.
-- No LLM may create an invoice, payment, allocation, or confirmed attachment link autonomously.
-- The provider is replaceable and can be disabled. Manual forms and deterministic validation must still work without an LLM.
-- Sending files or extracted personal/financial data to a remote provider requires an approved privacy configuration and visible operator notice.
-- Temporary processing files must have a documented expiry and purge process.
+- No LLM may create, issue, edit, unflag, or confirm a Financial Ledger entry or invoice autonomously.
+- The provider is replaceable and can be disabled. The manual form and deterministic validation must work without an LLM.
+- Sending files or extracted personal/financial data to a remote provider requires approved privacy configuration and visible operator notice.
+- Temporary processing files have a documented expiry and purge process.
 
 Acceptance criteria:
 
-- A user can upload and confirm a 20-file same-type batch without entering shared fields repeatedly.
-- Payment allocations must equal the confirmed payment amount or explicitly show an unallocated remainder before confirmation.
-- Exact duplicate files are blocked; likely business duplicates require explicit override with reason.
-- Cancelling before confirmation creates no permanent business record.
-- Reprocessing the same confirmed batch is idempotent and creates no duplicate financial records.
+- Scanning the QR code reaches Quick Upload, requires Auth, and returns to the intended page after login.
+- Inspecting the QR payload reveals no credential, user data, reference number, or privileged query parameter.
+- A non-admin submission cannot directly create or edit a Financial Ledger entry.
+- Confirming one valid submission creates exactly one ledger entry and one auditable link back to the submission.
+- Cancelling or rejecting before confirmation creates no permanent Financial Ledger entry.
+- The invoice type cannot confirm a duplicate sequence-scope/reference key.
+- A 20-file same-type batch can be reviewed without re-entering approved shared fields.
+- Retrying a confirmed submission or batch is idempotent and creates no duplicate financial record.
 
 ### FR-6 — Eliminate automatic invoice creation
 
 - Disable and remove scheduled invoice and scheduled management-fee record generation from the v2 runtime.
 - Remove scripts, UI filters, renewal tags, and hidden code paths whose purpose is automatic invoice-record creation after their legacy use is documented.
 - Preserve historical auto-generated records and label their origin as legacy automation; do not delete them.
+- Generate reminder tasks from approved rent charges/contract schedules without creating, reserving, or counting an invoice.
+- Show reminders due soon, due today, and overdue, with expected sequence scope, suggested next number, resident/company/contract context, expected amount, and expected coverage period.
+- Selecting `Generate invoice` opens a prefilled review form. The user may edit it, and no invoice exists until final confirmation succeeds.
 - Every new invoice record requires explicit user review and confirmation.
-- The system may suggest the next invoice number inside the confirmed form, but it cannot save the invoice automatically.
+- The system may suggest the next invoice number inside the review form, but it cannot save, issue, or reserve the invoice automatically.
 - Generating a PDF/DOCX from an already confirmed invoice is a separate action and must be user-initiated in v2.
 - Deployment verification must prove that no active scheduler or document-create trigger can create a new invoice record.
 
-### FR-7 — CSV download for every table
+Acceptance criteria:
 
-Every user-facing data table and dashboard drill-down must offer `Download CSV`.
+- Creating or recalculating reminders changes neither confirmed invoice count nor dashboard issued amount.
+- Reminder-to-invoice conversion always requires a human confirmation event with actor and timestamp.
+- Two admins confirming the same suggested invoice reference concurrently result in at most one confirmed invoice.
+- A dismissed or deferred reminder records actor, time, reason, and next review date without creating an invoice.
+
+### FR-7 — Admin data-table UX and human-readable export
+
+Every shipped admin data table and admin dashboard drill-down must offer a consistent readable table and `Download CSV`. Export is admin-only unless a later role matrix explicitly grants it.
+
+Table behavior:
+
+- display a stable 1-based row index for the current sort/filter result;
+- freeze the row index and primary business column, normally reference number or name, while horizontally scrolling;
+- keep the header row sticky while vertically scrolling;
+- allow column visibility, order, width, and density controls;
+- preserve sort/filter/date-span state when opening a row and returning;
+- use human-readable labels for linked IDs while keeping canonical IDs available in detail/export;
+- clearly distinguish inline editable, read-only, computed, flagged, and stale/conflicted cells.
 
 Required controls:
 
@@ -403,6 +453,7 @@ Required controls:
 - explicit date dimension where a table has several dates, such as issue, due, payment, coverage, or upload date;
 - current filtered rows versus all accessible rows in the selected span;
 - selected columns versus the standard full export;
+- current sort order and human-readable linked labels;
 - visible row count before download.
 
 CSV contract:
@@ -417,14 +468,110 @@ CSV contract:
 - File name includes table, date span, and export timestamp.
 - Export obeys the same authorization and filters as the screen.
 
-P0 tables include residents, client companies, properties, occupancies, charges, invoices, deposits, utility expenses, payments, payment allocations, payment advice, attachments, maintenance, import batches, audit/history, data-quality queues, and dashboard drill-downs that exist in the shipped v2 UI.
+P0 tables include the Financial Ledger, invoice reminders, invoice anomalies, Quick Upload submissions, residents, client companies, properties, occupancies, charges, invoices, deposits, utility expenses, payments, payment allocations, payment advice, attachments, maintenance, import batches, audit/history, data-quality queues, and dashboard drill-downs that exist in the shipped v2 admin UI.
 
 Acceptance criteria:
 
 - Exported row counts and totals match the visible query contract.
+- Export row index and order match the current filtered/sorted table snapshot.
 - A round-trip parser can read every generated CSV without column shifts or formula execution.
 - Empty results produce a valid header-only CSV and a clear UI message.
 - Large exports do not freeze the browser and provide progress or asynchronous completion when necessary.
+- A non-admin cannot invoke the export endpoint or access another user's generated export by URL.
+
+Optional P1 export: XLSX with frozen header/index/primary-key columns and readable widths. CSV remains the canonical machine-readable export.
+
+### FR-8 — Invoice uniqueness, reminders, and anomaly review
+
+#### 7.8.1 Unique invoice confirmation
+
+- Define an Invoice Sequence Scope for every invoice series before migration.
+- A confirmed invoice is unique by `(sequence_scope, normalized_reference_number)`.
+- Reserve the uniqueness key in the same transaction that creates the confirmed Financial Ledger invoice entry.
+- Normalization handles only approved case, whitespace, and separator rules and always preserves the original reference for display.
+- Editing an issued invoice reference uses a dedicated audited correction action that atomically releases/reserves registry keys and reruns anomaly checks.
+- Direct deletion is unavailable; an incorrect invoice becomes `void` or `superseded` with a reason and replacement link where applicable.
+
+#### 7.8.2 P0 anomaly rules
+
+Flag an invoice when any of these conditions is detected:
+
+- duplicate normalized reference within the same sequence scope;
+- likely business duplicate based on party, amount, date, coverage period, and linked contract/resident;
+- unexplained sequence gap, such as `Z004` followed by `Z006` with no voided, reserved, or documented `Z005`;
+- amount outlier against contract/rent-charge expectation or recent comparable invoices, including a likely typo such as `$3,300` becoming `$300`;
+- coverage period gap, overlap, invalid order, unexpected duration, or misalignment with the charge/contract schedule;
+- missing reference, date, submitted-by identity, amount, currency, sequence scope, or required relationship;
+- Financial Ledger and Invoice Detail disagreement in reference, amount, currency, dates, status, or links.
+
+Thresholds and sequence parsing are rule-versioned and configurable. A flag never edits the invoice automatically.
+
+#### 7.8.3 Human review workflow
+
+- Each invoice shows an aggregate flag indicator and every individual reason.
+- Admin can resolve, accept as an exception, or mark false positive; a review note is required.
+- Reviewer, review time, rule version, observed/expected context, and decision remain in history.
+- If the invoice changes and the rule becomes true again, the anomaly reopens or a new rule result is recorded.
+- Sequence gaps can be resolved by linking a voided/reserved invoice or entering an approved explanation; the missing number is never generated automatically.
+
+Acceptance criteria:
+
+- Concurrent attempts to confirm the same uniqueness key leave one confirmed invoice and one actionable conflict.
+- The fixtures `Z004 → Z006`, `$3,300 → $300`, overlapping coverage, missing mandatory field, and exact duplicate each produce the expected separate flag.
+- Resolving one flag does not hide other open anomalies on the same invoice.
+- Unflagging without an authenticated reviewer and non-empty note is rejected.
+- Closed anomaly history remains exportable and auditable.
+
+### FR-9 — Admin Financial Ledger
+
+Add an admin-only `Financial Ledger` page backed by the canonical P0 register described in `docs/v2-data-structure-plan.md`.
+
+P0 types:
+
+- `invoice`;
+- `deposit`;
+- `utility_payment`.
+
+Required common columns:
+
+- row index;
+- `reference_number`;
+- `date` (`entry_date` internally);
+- `by_who` (`submitted_by_user_id` plus readable Auth label internally; read-only);
+- `type`;
+- `amount` and currency;
+- `remarks`;
+- anomaly/status indicator;
+- attachment indicator;
+- last updated time/user;
+- actions.
+
+Page behavior:
+
+- real-time updates for authorized admins;
+- sticky header plus frozen index and reference columns;
+- filter by date span, reference, uploaded/submitted user, type, amount range, status, anomaly, source, and linked property/company/resident;
+- inline edit for approved fields with validation, optimistic concurrency/version checks, and an explicit save state;
+- type/reference/amount/date corrections rerun uniqueness and anomaly rules;
+- every successful edit writes before/after audit history and immediately updates dependent canonical views;
+- version conflict blocks overwrite and shows the newer row for comparison;
+- no hard-delete action in P0; use `void` or `superseded` with reason;
+- opening an invoice row reaches Invoice Detail, and Invoice Detail links back to the exact ledger row.
+
+Synchronization rules:
+
+- A confirmed invoice, deposit, or utility-payment Quick Upload creates exactly one Financial Ledger entry.
+- Invoice Detail reads the same canonical entry and type-specific details; it is not a second independently editable source of amount/reference/date truth.
+- Payment and Payment Allocation remain separate and are joined for received/outstanding dashboard metrics.
+- Dashboard, Invoice Detail, Financial Ledger, and exports use the same canonical query contract and expose exclusion reasons.
+
+Acceptance criteria:
+
+- Firestore Rules and server-side authorization both reject non-admin ledger reads, edits, and exports.
+- Editing a common field updates the table and Invoice Detail consistently after save, with one audit event.
+- A stale editor cannot overwrite a newer version.
+- For any selected period/cutoff, ledger invoice totals, Invoice Detail totals, and dashboard issued totals reconcile to zero unexplained difference.
+- Deposit and utility-payment entries remain outside rent issued/received KPIs unless an explicitly documented metric includes them.
 
 ## 8. Data and migration safety
 
@@ -447,6 +594,8 @@ For every refactor or migration candidate, compare:
 | Dates | Coverage, issue, due, payment, and cutoff behavior |
 | Status | Valid transition and before/after classification |
 | Dashboard | Every card, chart, aging bucket, and drill-down |
+| Invoice integrity | Sequence scope, unique reference, reminders, anomaly status/history |
+| Financial Ledger | Common fields, type details, version, audit actor, Invoice Detail parity |
 | CSV | Headers, rows, totals, filters, escaping, and date span |
 | Files | Attachment count, hash, metadata, retrievability, and business link |
 | Unknowns | Same or smaller reviewed queue; never silently discarded |
@@ -468,6 +617,7 @@ Deliverables:
 - data inventory and field-usage map;
 - anonymized/synthetic representative fixture;
 - characterization tests for legacy calculations and exports;
+- invoice numbering/sequence-scope audit and anomaly-rule fixture set;
 - baseline reconciliation report format;
 - Emulator or separate test-project setup.
 
@@ -481,6 +631,7 @@ Deliverables:
 - corrected dashboard, Payment Details, and rent-detail integration;
 - visible cutoff and legacy-unknown amounts;
 - automatic invoice-record generation disabled in v2;
+- reminder-only invoice issuance flow with no invoice write before human confirmation;
 - KPI drill-down and focused tests.
 
 Exit gate: all rent invariants pass and all non-approved dashboard behavior remains unchanged.
@@ -501,6 +652,8 @@ Exit gate: zero unexpected differences; money difference is zero cents. No legac
 Deliverables:
 
 - approved canonical field and entity mapping;
+- approved Invoice Sequence Scope and reference-normalization rules;
+- proposed `financial_ledger`, invoice registry, reminder, anomaly, submission, attachment, and audit schemas;
 - duplicate/orphan/data-quality review queues;
 - deterministic, idempotent migration scripts;
 - before/after reconciliation by all required dimensions;
@@ -508,25 +661,27 @@ Deliverables:
 
 Exit gate: all differences are explained and approved, second migration run is a no-op, and no production data has been changed.
 
-### Stage 4 — Quick Upload
+### Stage 4 — Financial Ledger, anomaly review, and Quick Upload
 
 Deliverables:
 
-- same-type batch upload;
+- admin-only real-time Financial Ledger with versioned inline edits;
+- unique invoice confirmation and human anomaly review;
+- authenticated QR Quick Upload and same-type batch upload;
 - deterministic extraction and optional LLM suggestions;
 - confirmation forms and matching;
 - attachment/import/audit records;
 - duplicate prevention and failure recovery.
 
-Exit gate: batch, privacy, authorization, idempotency, and no-confirmation/no-write tests pass.
+Exit gate: ledger/Invoice Detail parity, invoice uniqueness, anomaly lifecycle, batch, QR/Auth, privacy, authorization, idempotency, and no-confirmation/no-ledger-write tests pass.
 
-### Stage 5 — BI and universal CSV
+### Stage 5 — BI and admin table export
 
 Deliverables:
 
 - P0 dashboard insights and drill-downs;
 - data-quality dashboard;
-- CSV export service on every shipped table;
+- refined admin table index/frozen columns and CSV export service on every shipped admin table;
 - export reconciliation and security tests.
 
 Exit gate: every metric and export reconciles to the canonical service and exposes its filter/cutoff scope.
@@ -548,6 +703,8 @@ Exit gate: explicit user approval. Only then may v2 be merged or deployed.
 ### Security and privacy
 
 - Enforce role-based access for financial data, file previews, exports, corrections, and migrations.
+- Require server-side admin authorization for Financial Ledger and exports; hiding controls in the UI is not sufficient.
+- QR codes never contain credentials, privileged data, or an authorization bypass.
 - Storage paths and Firestore rules must prevent cross-user or unauthenticated access.
 - Never expose service-account credentials in the client or repository.
 - Log sensitive exports and financial mutations without logging document contents or secrets.
@@ -556,6 +713,8 @@ Exit gate: explicit user approval. Only then may v2 be merged or deployed.
 
 - All mutation commands are idempotent or carry an idempotency key.
 - Financial writes use transactions or equivalent atomic operations where relationships must stay consistent.
+- Invoice confirmation transactionally reserves the unique reference key and creates the ledger entry.
+- Inline ledger edits use optimistic concurrency and cannot silently overwrite a newer version.
 - Failed batch items can be retried without duplicating successful items.
 - Derived snapshots are reproducible from canonical records and include calculation version and cutoff.
 
@@ -579,8 +738,10 @@ Required automated suites:
 - property-based tests generating rent/payment combinations and asserting invariants;
 - characterization tests for legacy outputs;
 - contract tests for Firestore adapters and CSV schema;
+- invoice uniqueness, concurrent confirmation, sequence-gap, amount-outlier, date-alignment, anomaly resolve/reopen, and reminder-only tests;
+- Financial Ledger authorization, inline edit, version conflict, audit, and Invoice Detail reconciliation tests;
 - migration dry-run, idempotency, duplicate, orphan, and rollback tests;
-- upload parsing, batch, file hash, confirmation, cancellation, and retry tests;
+- Quick Upload QR/Auth return, role gating, parsing, batch, file hash, confirmation, cancellation, and retry tests;
 - authorization tests for dashboard rows, files, exports, and admin workflows;
 - end-to-end tests for dashboard drill-down, confirmed upload, payment allocation, and CSV download.
 
@@ -595,7 +756,10 @@ Required manual acceptance:
 
 - Zero unexplained dashboard reconciliation difference.
 - Zero automatically created invoice records in v2.
-- 100% of shipped user-facing tables offer date-aware CSV where a meaningful date exists.
+- Zero duplicate confirmed invoice reference within an approved sequence scope.
+- 100% of open invoice anomalies have a visible reason and every closed flag has reviewer/time/note history.
+- 100% of shipped admin tables use the refined readable table pattern and offer date-aware CSV where a meaningful date exists.
+- Financial Ledger, Invoice Detail, and dashboard issued totals have zero unexplained difference for the same query.
 - At least 95% of supported upload files reach a reviewable form without manual re-entry of every field; correctness is measured only after human confirmation.
 - No duplicate financial record from retrying the same confirmed upload batch.
 - Every production migration difference is classified and approved.
@@ -612,6 +776,11 @@ Required manual acceptance:
 | Uploaded file duplicated or linked wrongly | SHA-256 plus business-key checks, final change preview, idempotency key |
 | CSV leaks sensitive data | Reuse screen authorization, log exports, restrict columns by role |
 | Stopping automation misses expected invoices | Surface upcoming uninvoiced charges and reminders without creating invoice records |
+| Two admins confirm the same invoice number | Atomic sequence-scope/reference registry transaction; one succeeds, one gets a conflict |
+| Sequence gap is legitimate | Flag for review; resolve by linking void/reserved evidence or recording an approved explanation |
+| Amount anomaly threshold produces noise | Versioned configurable rules, severity, expected context, and human false-positive decision |
+| Real-time inline edits overwrite each other | Version field and optimistic concurrency with comparison UI |
+| QR link is forwarded | QR contains only a route; Auth and role checks still apply to every read/write |
 | Hard-coded legacy reports disagree | Remove only after canonical service reproduces or explicitly corrects them |
 
 ## 14. Assumptions and decisions requiring confirmation
@@ -619,6 +788,10 @@ Required manual acceptance:
 The draft currently assumes:
 
 - “Eliminate auto-gen invoice” means no background or scheduled creation of invoice records. A user may still request a number suggestion and manually generate a PDF/DOCX after confirming the invoice.
+- Invoice reminders are allowed to be generated automatically because they are tasks only and cannot reserve or create an invoice.
+- The P0 Financial Ledger is a canonical admin register for `invoice`, `deposit`, and `utility_payment`, not a complete accounting general ledger.
+- The UI field `by_who` means the logged-in uploader/submitter and is stored as immutable `submitted_by_user_id` plus a readable label snapshot. Confirmer and later editor identities are stored separately.
+- Payment Advice remains supporting evidence and does not become a fourth Financial Ledger type in P0.
 - `Resident` becomes the v2 canonical housing term; legacy `employees` remains an adapter/source name.
 - Payment advice is evidence pending confirmation, not proof that a payment should immediately be marked paid.
 - A remote LLM is optional and disabled unless privacy and provider configuration are approved.
@@ -628,6 +801,8 @@ Before Stage 3 schema freeze, confirm:
 
 - whether bed-level assignments are required or property-level occupancy is sufficient;
 - roles allowed to confirm payments, merge duplicates, export financial data, and approve migrations;
+- exact Invoice Sequence Scope for each existing numbering series and approved normalization rules;
+- whether authenticated non-admin users may submit every P0 ledger type or a restricted subset;
 - supported currencies and handling of overpayments/prepayments;
 - file retention period and permitted LLM/OCR processing location;
 - whether utility screenshots represent bills, payment evidence, or both in current operations;
@@ -641,8 +816,11 @@ v2 is done only when:
 - all shipped pages and exports use the canonical reporting contract;
 - refactor parity and migration reconciliation have zero unexplained differences;
 - automatic invoice creation is absent from deployed code and active Firebase schedulers/triggers;
+- reminders can prompt but cannot create/reserve invoices, and concurrent invoice confirmation cannot create a duplicate reference;
+- every open invoice anomaly is visible and every unflag action remains auditable;
+- the admin Financial Ledger is the common source for invoice/deposit/utility-payment fields and reconciles with Invoice Detail/dashboard;
 - database cleanup is reversible, traceable, and approved;
-- batch uploads require human confirmation and cannot create duplicates on retry;
-- every shipped table has compliant CSV export;
+- QR Quick Upload requires Auth, batch/single submissions require human confirmation, and retries cannot create duplicates;
+- every shipped admin table has refined index/frozen-column behavior and compliant CSV export;
 - production backup, restore rehearsal, smoke test, rollback plan, and user approval are complete;
 - no unresolved critical security, data-integrity, or reconciliation defect remains.
