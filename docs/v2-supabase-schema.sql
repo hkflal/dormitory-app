@@ -44,6 +44,20 @@ create type public.attachment_kind as enum (
   'other'
 );
 create type public.scan_status as enum ('pending', 'clean', 'blocked', 'failed');
+create type public.attachment_status as enum ('active', 'superseded');
+create type public.duplicate_match_type as enum (
+  'exact_file_hash',
+  'business_key',
+  'reference_number',
+  'probable_duplicate'
+);
+create type public.duplicate_upload_decision as enum (
+  'pending',
+  'cancel_upload',
+  'use_existing_attachment',
+  'replace_with_new_version',
+  'keep_as_distinct'
+);
 create type public.import_status as enum ('staged', 'validated', 'migrated', 'failed', 'rolled_back');
 create type public.import_row_status as enum ('staged', 'valid', 'quarantined', 'migrated', 'skipped');
 create type public.reconciliation_status as enum ('running', 'passed', 'failed', 'approved_with_differences');
@@ -76,6 +90,27 @@ create table public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create table public.exchange_rates (
+  id uuid primary key default gen_random_uuid(),
+  source_currency text not null check (source_currency = 'CNY'),
+  target_currency text not null default 'HKD' check (target_currency = 'HKD'),
+  hkd_per_source_unit numeric(18, 8) not null check (hkd_per_source_unit > 0),
+  rate_effective_date date not null,
+  retrieved_at timestamptz not null,
+  source_name text not null,
+  source_reference text not null,
+  source_payload_hash text check (
+    source_payload_hash is null or source_payload_hash ~ '^[0-9a-f]{64}$'
+  ),
+  confirmed_by_user_id uuid not null references auth.users(id),
+  confirmed_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique (source_name, source_currency, target_currency, rate_effective_date)
+);
+
+comment on table public.exchange_rates is
+  'Approved daily CNY-to-HKD evidence. P0 production automation should use the HKMA Open API; Google Finance may only be a manually checked reference pending licensing approval.';
 
 create table public.client_companies (
   id uuid primary key default gen_random_uuid(),
@@ -171,7 +206,7 @@ create table public.contracts (
   ends_on date,
   billing_day smallint check (billing_day between 1 and 31),
   default_rent_minor bigint check (default_rent_minor >= 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   status public.contract_status not null default 'draft',
   remarks text,
   legacy_source text,
@@ -181,7 +216,8 @@ create table public.contracts (
   updated_at timestamptz not null default now(),
   updated_by_user_id uuid references auth.users(id),
   check (ends_on is null or ends_on >= starts_on),
-  unique (client_company_id, normalized_contract_number),
+  check (contract_number ~ '^D[0-9]{5}$'),
+  unique (normalized_contract_number),
   unique (legacy_source, legacy_id)
 );
 
@@ -218,7 +254,7 @@ create table public.rent_charges (
   expected_issue_date date,
   due_date date,
   amount_minor bigint not null check (amount_minor >= 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   status public.rent_charge_status not null default 'scheduled',
   approved_at timestamptz,
   approved_by_user_id uuid references auth.users(id),
@@ -244,12 +280,10 @@ create table public.invoice_sequences (
     public.normalize_reference_number(scope_key)
   ) stored,
   name text not null,
-  prefix text,
-  client_company_id uuid references public.client_companies(id),
-  property_id uuid references public.properties(id),
-  contract_id uuid references public.contracts(id),
-  normalization_rule jsonb not null default '{"version":"p0-conservative"}'::jsonb,
-  next_number_hint bigint,
+  prefix text not null,
+  contract_id uuid not null unique references public.contracts(id),
+  normalization_rule jsonb not null default '{"version":"contract-invoice-v1","pattern":"D99999-INV-Z999"}'::jsonb,
+  next_number_hint integer check (next_number_hint between 1 and 999),
   is_active boolean not null default true,
   remarks text,
   created_at timestamptz not null default now(),
@@ -265,10 +299,20 @@ create table public.financial_ledger (
   normalized_reference_number text generated always as (
     public.normalize_reference_number(reference_number)
   ) stored,
+  invoice_sequence_number integer generated always as (
+    case
+      when entry_type = 'invoice'
+      then substring(reference_number from '-INV-Z([0-9]{3})$')::integer
+      else null
+    end
+  ) stored,
   invoice_sequence_id uuid references public.invoice_sequences(id),
   entry_date date not null,
   amount_minor bigint not null check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
+  original_amount_minor bigint not null check (original_amount_minor > 0),
+  original_currency text not null default 'HKD' check (original_currency in ('HKD', 'CNY')),
+  fx_rate_id uuid references public.exchange_rates(id),
   remarks text,
   status public.ledger_entry_status not null default 'confirmed',
   source public.ledger_entry_source not null,
@@ -295,6 +339,10 @@ create table public.financial_ledger (
 
 create unique index financial_ledger_invoice_reference_unique
   on public.financial_ledger (invoice_sequence_id, normalized_reference_number)
+  where entry_type = 'invoice';
+
+create unique index financial_ledger_invoice_sequence_number_unique
+  on public.financial_ledger (invoice_sequence_id, invoice_sequence_number)
   where entry_type = 'invoice';
 
 comment on index public.financial_ledger_invoice_reference_unique is
@@ -336,7 +384,7 @@ create table public.invoice_lines (
   coverage_start date,
   coverage_end date,
   amount_minor bigint not null check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   updated_by_user_id uuid references auth.users(id),
@@ -359,7 +407,7 @@ create table public.deposits (
   property_id uuid references public.properties(id),
   contract_id uuid references public.contracts(id),
   expected_amount_minor bigint not null check (expected_amount_minor >= 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   status public.deposit_status not null default 'expected',
   received_at timestamptz,
   returned_at timestamptz,
@@ -393,7 +441,10 @@ create table public.utility_expenses (
   billing_period_start date not null,
   billing_period_end date not null,
   amount_due_minor bigint not null check (amount_due_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
+  original_amount_minor bigint not null check (original_amount_minor > 0),
+  original_currency text not null default 'HKD' check (original_currency in ('HKD', 'CNY')),
+  fx_rate_id uuid references public.exchange_rates(id),
   due_date date,
   status public.utility_expense_status not null default 'open',
   remarks text,
@@ -423,7 +474,7 @@ create table public.utility_payment_allocations (
   utility_payment_ledger_entry_id uuid not null references public.financial_ledger(id),
   utility_expense_id uuid not null references public.utility_expenses(id),
   amount_minor bigint not null check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   created_at timestamptz not null default now(),
   created_by_user_id uuid not null references auth.users(id),
   unique (utility_payment_ledger_entry_id, utility_expense_id)
@@ -438,7 +489,10 @@ create table public.payments (
   ) stored,
   paid_at timestamptz not null,
   amount_minor bigint not null check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
+  original_amount_minor bigint not null check (original_amount_minor > 0),
+  original_currency text not null default 'HKD' check (original_currency in ('HKD', 'CNY')),
+  fx_rate_id uuid references public.exchange_rates(id),
   counterparty_name text,
   remarks text,
   status public.payment_status not null default 'confirmed',
@@ -467,7 +521,7 @@ create table public.payment_allocations (
   rent_charge_id uuid not null references public.rent_charges(id),
   invoice_ledger_entry_id uuid references public.financial_ledger(id),
   amount_minor bigint not null check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
   allocated_at timestamptz not null default now(),
   allocated_by_user_id uuid not null references auth.users(id),
   remarks text
@@ -546,10 +600,14 @@ create table public.quick_upload_submissions (
   id uuid primary key default gen_random_uuid(),
   upload_batch_id uuid references public.upload_batches(id),
   entry_type public.ledger_entry_type not null,
+  invoice_sequence_id uuid references public.invoice_sequences(id),
   reference_number text,
   entry_date date,
   amount_minor bigint check (amount_minor > 0),
-  currency text not null default 'HKD' check (currency ~ '^[A-Z]{3}$'),
+  currency text not null default 'HKD' check (currency = 'HKD'),
+  original_amount_minor bigint check (original_amount_minor > 0),
+  original_currency text check (original_currency in ('HKD', 'CNY')),
+  fx_rate_id uuid references public.exchange_rates(id),
   remarks text,
   submitted_by_user_id uuid not null references auth.users(id),
   submitted_by_label_snapshot text not null,
@@ -570,6 +628,20 @@ create table public.quick_upload_submissions (
     (status = 'confirmed' and confirmed_ledger_entry_id is not null and reviewed_by_user_id is not null and reviewed_at is not null)
     or (status <> 'confirmed' and confirmed_ledger_entry_id is null)
   ),
+  check (
+    (entry_type = 'invoice' and (status = 'draft' or invoice_sequence_id is not null))
+    or (entry_type <> 'invoice' and invoice_sequence_id is null)
+  ),
+  check (
+    status in ('draft', 'rejected')
+    or (
+      reference_number is not null
+      and entry_date is not null
+      and amount_minor is not null
+      and original_amount_minor is not null
+      and original_currency is not null
+    )
+  ),
   check (status <> 'rejected' or rejection_reason is not null),
   unique (submitted_by_user_id, idempotency_key)
 );
@@ -584,10 +656,13 @@ create table public.attachments (
   sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
   document_kind public.attachment_kind not null,
   scan_status public.scan_status not null default 'pending',
+  status public.attachment_status not null default 'active',
+  supersedes_attachment_id uuid references public.attachments(id),
   submitted_by_user_id uuid not null references auth.users(id),
   submitted_at timestamptz not null default now(),
   metadata jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
+  check (supersedes_attachment_id is null or supersedes_attachment_id <> id),
   unique (storage_bucket, storage_path)
 );
 
@@ -618,6 +693,36 @@ create unique index attachment_links_payment_unique
 create unique index attachment_links_contract_unique
   on public.attachment_links (attachment_id, contract_id)
   where contract_id is not null;
+
+create table public.upload_duplicate_reviews (
+  id uuid primary key default gen_random_uuid(),
+  submission_id uuid not null references public.quick_upload_submissions(id),
+  candidate_attachment_id uuid references public.attachments(id),
+  candidate_submission_id uuid references public.quick_upload_submissions(id),
+  candidate_ledger_entry_id uuid references public.financial_ledger(id),
+  match_type public.duplicate_match_type not null,
+  match_evidence jsonb not null default '{}'::jsonb,
+  decision public.duplicate_upload_decision not null default 'pending',
+  decided_by_user_id uuid references auth.users(id),
+  decided_at timestamptz,
+  decision_note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  updated_by_user_id uuid references auth.users(id),
+  check (num_nonnulls(candidate_attachment_id, candidate_submission_id, candidate_ledger_entry_id) >= 1),
+  check (
+    (decision = 'pending' and decided_by_user_id is null and decided_at is null)
+    or (decision <> 'pending' and decided_by_user_id is not null and decided_at is not null)
+  ),
+  check (
+    decision not in ('replace_with_new_version', 'keep_as_distinct')
+    or coalesce(btrim(decision_note), '') <> ''
+  )
+);
+
+create unique index upload_duplicate_reviews_attachment_match_unique
+  on public.upload_duplicate_reviews (submission_id, candidate_attachment_id, match_type)
+  where candidate_attachment_id is not null;
 
 create table public.import_batches (
   id uuid primary key default gen_random_uuid(),
@@ -691,7 +796,7 @@ create table public.reconciliation_differences (
   dimension_name text not null,
   dimension_key text not null,
   metric_name text not null,
-  currency text check (currency is null or currency ~ '^[A-Z]{3}$'),
+  currency text check (currency is null or currency = 'HKD'),
   legacy_value jsonb,
   v2_value jsonb,
   delta_minor bigint,
@@ -760,6 +865,155 @@ begin
 end;
 $$;
 
+create or replace function app_private.prepare_invoice_sequence()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  contract_reference text;
+begin
+  select contract_number
+    into contract_reference
+    from public.contracts
+   where id = new.contract_id;
+
+  if contract_reference is null then
+    raise exception using
+      errcode = '23514',
+      message = 'invoice sequence requires a valid contract';
+  end if;
+
+  new.scope_key := contract_reference;
+  new.prefix := contract_reference || '-INV-Z';
+  return new;
+end;
+$$;
+
+revoke all on function app_private.prepare_invoice_sequence() from public, anon, authenticated;
+
+create or replace function app_private.validate_hkd_conversion()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  row_data jsonb := to_jsonb(new);
+  canonical_amount bigint := coalesce(
+    nullif(row_data ->> 'amount_minor', '')::bigint,
+    nullif(row_data ->> 'amount_due_minor', '')::bigint
+  );
+  original_amount bigint := nullif(row_data ->> 'original_amount_minor', '')::bigint;
+  original_currency_code text := row_data ->> 'original_currency';
+  canonical_currency_code text := row_data ->> 'currency';
+  rate_id uuid := nullif(row_data ->> 'fx_rate_id', '')::uuid;
+  row_status text := row_data ->> 'status';
+  row_remarks text := row_data ->> 'remarks';
+  source_currency_code text;
+  target_currency_code text;
+  conversion_rate numeric(18, 8);
+  effective_date date;
+  upload_local_date date := (
+    coalesce(
+      nullif(row_data ->> 'submitted_at', '')::timestamptz,
+      nullif(row_data ->> 'created_at', '')::timestamptz,
+      now()
+    ) at time zone 'Asia/Hong_Kong'
+  )::date;
+begin
+  if canonical_amount is null or original_amount is null or original_currency_code is null then
+    if tg_table_name = 'quick_upload_submissions' and row_status = 'draft' then
+      return new;
+    end if;
+    raise exception using
+      errcode = '23514',
+      message = 'canonical HKD amount and original amount/currency are required';
+  end if;
+
+  if canonical_currency_code is distinct from 'HKD' then
+    raise exception using errcode = '23514', message = 'P0 canonical currency must be HKD';
+  end if;
+
+  if original_currency_code = 'HKD' then
+    if rate_id is not null or original_amount <> canonical_amount then
+      raise exception using
+        errcode = '23514',
+        message = 'HKD records must keep the same original/canonical amount and have no FX rate';
+    end if;
+  elsif original_currency_code = 'CNY' then
+    if rate_id is null then
+      raise exception using errcode = '23514', message = 'CNY records require approved FX evidence';
+    end if;
+
+    select source_currency, target_currency, hkd_per_source_unit, rate_effective_date
+      into source_currency_code, target_currency_code, conversion_rate, effective_date
+      from public.exchange_rates
+     where id = rate_id;
+
+    if source_currency_code is distinct from 'CNY'
+       or target_currency_code is distinct from 'HKD'
+       or conversion_rate is null then
+      raise exception using errcode = '23514', message = 'FX evidence must be CNY to HKD';
+    end if;
+    if effective_date > upload_local_date then
+      raise exception using errcode = '23514', message = 'FX effective date cannot be after the upload date';
+    end if;
+    if round(original_amount::numeric * conversion_rate)::bigint <> canonical_amount then
+      raise exception using errcode = '23514', message = 'stored HKD amount does not match original CNY amount and FX rate';
+    end if;
+    if coalesce(btrim(row_remarks), '') = '' then
+      raise exception using errcode = '23514', message = 'CNY conversion requires a human-readable remark';
+    end if;
+  else
+    raise exception using errcode = '23514', message = 'P0 original currency must be HKD or CNY';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function app_private.validate_hkd_conversion() from public, anon, authenticated;
+
+create or replace function app_private.validate_invoice_reference()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  expected_prefix text;
+begin
+  if new.entry_type = 'invoice' then
+    if tg_table_name = 'quick_upload_submissions'
+       and to_jsonb(new) ->> 'status' = 'draft'
+       and (new.invoice_sequence_id is null or new.reference_number is null) then
+      return new;
+    end if;
+
+    select prefix
+      into expected_prefix
+      from public.invoice_sequences
+     where id = new.invoice_sequence_id;
+
+    if expected_prefix is null
+       or new.reference_number !~ ('^' || expected_prefix || '[0-9]{3}$') then
+      raise exception using
+        errcode = '23514',
+        message = format(
+          'invoice reference %s must match its contract format %s999',
+          new.reference_number,
+          coalesce(expected_prefix, '[missing-sequence]-INV-Z')
+        );
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function app_private.validate_invoice_reference() from public, anon, authenticated;
+
 create or replace function app_private.ensure_ledger_type()
 returns trigger
 language plpgsql
@@ -769,14 +1023,22 @@ as $$
 declare
   expected_type public.ledger_entry_type := tg_argv[0]::public.ledger_entry_type;
   actual_type public.ledger_entry_type;
+  sequence_contract_id uuid;
 begin
-  select entry_type
-    into actual_type
-    from public.financial_ledger
-   where id = new.ledger_entry_id;
+  select l.entry_type, s.contract_id
+    into actual_type, sequence_contract_id
+    from public.financial_ledger l
+    left join public.invoice_sequences s on s.id = l.invoice_sequence_id
+   where l.id = new.ledger_entry_id;
 
   if actual_type is distinct from expected_type then
     raise exception 'ledger entry % must be type %, got %', new.ledger_entry_id, expected_type, actual_type;
+  end if;
+  if expected_type = 'invoice'::public.ledger_entry_type
+     and new.contract_id is distinct from sequence_contract_id then
+    raise exception using
+      errcode = '23514',
+      message = 'invoice detail contract must match its Invoice Sequence Scope contract';
   end if;
   return new;
 end;
@@ -1174,6 +1436,36 @@ $$;
 
 revoke all on function app_private.protect_upload_batch() from public, anon, authenticated;
 
+create or replace function app_private.protect_duplicate_review()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth
+as $$
+begin
+  if tg_op = 'UPDATE' and not app_private.is_admin() then
+    if old.decision <> 'pending' then
+      raise exception 'a duplicate decision cannot be overwritten';
+    end if;
+    if new.submission_id <> old.submission_id
+       or new.candidate_attachment_id is distinct from old.candidate_attachment_id
+       or new.candidate_submission_id is distinct from old.candidate_submission_id
+       or new.candidate_ledger_entry_id is distinct from old.candidate_ledger_entry_id
+       or new.match_type <> old.match_type
+       or new.match_evidence <> old.match_evidence
+       or new.created_at <> old.created_at then
+      raise exception 'duplicate match evidence is immutable';
+    end if;
+    if new.decision = 'pending' or new.decided_by_user_id is distinct from auth.uid() then
+      raise exception 'duplicate decision must be made by the authenticated submission owner';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function app_private.protect_duplicate_review() from public, anon, authenticated;
+
 create or replace function app_private.write_audit_event()
 returns trigger
 language plpgsql
@@ -1217,6 +1509,18 @@ create trigger invoice_details_type_guard
 before insert or update on public.invoice_details
 for each row execute function app_private.ensure_ledger_type('invoice');
 
+create trigger invoice_sequences_contract_scope_guard
+before insert or update of contract_id, scope_key, prefix on public.invoice_sequences
+for each row execute function app_private.prepare_invoice_sequence();
+
+create trigger financial_ledger_invoice_reference_guard
+before insert or update of entry_type, reference_number, invoice_sequence_id on public.financial_ledger
+for each row execute function app_private.validate_invoice_reference();
+
+create trigger financial_ledger_hkd_conversion_guard
+before insert or update on public.financial_ledger
+for each row execute function app_private.validate_hkd_conversion();
+
 create trigger deposit_details_type_guard
 before insert or update on public.deposit_details
 for each row execute function app_private.ensure_ledger_type('deposit');
@@ -1225,6 +1529,10 @@ create trigger utility_payment_details_type_guard
 before insert or update on public.utility_payment_details
 for each row execute function app_private.ensure_ledger_type('utility_payment');
 
+create trigger utility_expenses_hkd_conversion_guard
+before insert or update on public.utility_expenses
+for each row execute function app_private.validate_hkd_conversion();
+
 create trigger invoice_lines_parent_guard
 before insert or update on public.invoice_lines
 for each row execute function app_private.ensure_invoice_line_parent();
@@ -1232,6 +1540,10 @@ for each row execute function app_private.ensure_invoice_line_parent();
 create trigger payment_allocations_target_guard
 before insert or update on public.payment_allocations
 for each row execute function app_private.ensure_payment_allocation_targets();
+
+create trigger payments_hkd_conversion_guard
+before insert or update on public.payments
+for each row execute function app_private.validate_hkd_conversion();
 
 create trigger utility_payment_allocations_target_guard
 before insert or update on public.utility_payment_allocations
@@ -1269,9 +1581,22 @@ create trigger quick_upload_submission_guard
 before insert or update on public.quick_upload_submissions
 for each row execute function app_private.protect_quick_upload_submission();
 
+create trigger quick_upload_hkd_conversion_guard
+before insert or update on public.quick_upload_submissions
+for each row execute function app_private.validate_hkd_conversion();
+
+create trigger quick_upload_invoice_reference_guard
+before insert or update of entry_type, invoice_sequence_id, reference_number, status
+on public.quick_upload_submissions
+for each row execute function app_private.validate_invoice_reference();
+
 create trigger upload_batch_guard
 before insert or update on public.upload_batches
 for each row execute function app_private.protect_upload_batch();
+
+create trigger upload_duplicate_reviews_guard
+before update on public.upload_duplicate_reviews
+for each row execute function app_private.protect_duplicate_review();
 
 do $$
 declare
@@ -1283,7 +1608,7 @@ begin
     'invoice_sequences', 'financial_ledger', 'invoice_details', 'invoice_lines',
     'deposits', 'deposit_details', 'utility_expenses', 'utility_payment_details',
     'payments', 'invoice_issuance_reminders', 'invoice_anomalies',
-    'upload_batches', 'quick_upload_submissions', 'legacy_import_rows'
+    'upload_batches', 'quick_upload_submissions', 'upload_duplicate_reviews', 'legacy_import_rows'
   ]
   loop
     execute format(
@@ -1300,10 +1625,10 @@ declare
   table_name text;
 begin
   foreach table_name in array array[
-    'financial_ledger', 'invoice_details', 'invoice_lines', 'deposit_details',
+    'exchange_rates', 'financial_ledger', 'invoice_details', 'invoice_lines', 'deposit_details',
     'utility_payment_details', 'payments', 'payment_allocations',
     'invoice_issuance_reminders', 'invoice_anomalies', 'invoice_anomaly_reviews',
-    'quick_upload_submissions', 'reconciliation_differences'
+    'quick_upload_submissions', 'upload_duplicate_reviews', 'reconciliation_differences'
   ]
   loop
     execute format(
@@ -1327,6 +1652,12 @@ select
   l.entry_date,
   l.amount_minor,
   l.currency,
+  l.original_amount_minor,
+  l.original_currency,
+  l.fx_rate_id,
+  fx.hkd_per_source_unit as fx_rate_to_hkd,
+  fx.rate_effective_date as fx_rate_effective_date,
+  fx.source_name as fx_rate_source,
   l.remarks,
   l.status,
   l.source,
@@ -1345,6 +1676,7 @@ select
   l.legacy_id
 from public.financial_ledger l
 left join public.invoice_sequences s on s.id = l.invoice_sequence_id
+left join public.exchange_rates fx on fx.id = l.fx_rate_id
 left join public.profiles confirmer on confirmer.id = l.confirmed_by_user_id
 left join public.profiles updater on updater.id = l.updated_by_user_id;
 
@@ -1502,13 +1834,14 @@ declare
   table_name text;
 begin
   foreach table_name in array array[
-    'profiles', 'client_companies', 'residents', 'resident_company_assignments',
+    'profiles', 'exchange_rates', 'client_companies', 'residents', 'resident_company_assignments',
     'properties', 'accommodation_spaces', 'contracts', 'occupancies', 'rent_charges',
     'invoice_sequences', 'financial_ledger', 'invoice_details', 'invoice_lines',
     'deposits', 'deposit_details', 'utility_expenses', 'utility_payment_details',
     'utility_payment_allocations', 'payments', 'payment_allocations',
     'invoice_issuance_reminders', 'invoice_anomalies', 'invoice_anomaly_reviews',
-    'upload_batches', 'quick_upload_submissions', 'attachments', 'attachment_links',
+    'upload_batches', 'quick_upload_submissions', 'upload_duplicate_reviews',
+    'attachments', 'attachment_links',
     'import_batches', 'legacy_import_rows', 'migration_id_map',
     'reconciliation_runs', 'reconciliation_differences', 'audit_events'
   ]
@@ -1531,6 +1864,7 @@ begin
     'deposits', 'deposit_details', 'utility_expenses', 'utility_payment_details',
     'utility_payment_allocations', 'payments', 'payment_allocations',
     'invoice_issuance_reminders', 'invoice_anomalies', 'invoice_anomaly_reviews',
+    'upload_duplicate_reviews',
     'import_batches', 'legacy_import_rows', 'migration_id_map',
     'reconciliation_runs', 'reconciliation_differences'
   ]
@@ -1552,6 +1886,14 @@ create policy profiles_self_or_admin_select
 create policy profiles_admin_update
   on public.profiles for update to authenticated
   using ((select app_private.is_admin()))
+  with check ((select app_private.is_admin()));
+
+grant select, insert on table public.exchange_rates to authenticated;
+create policy exchange_rates_authenticated_select
+  on public.exchange_rates for select to authenticated
+  using (true);
+create policy exchange_rates_admin_insert
+  on public.exchange_rates for insert to authenticated
   with check ((select app_private.is_admin()));
 
 grant insert, select, update on table public.upload_batches to authenticated;
@@ -1577,6 +1919,38 @@ create policy quick_upload_owner_update
   on public.quick_upload_submissions for update to authenticated
   using (submitted_by_user_id = (select auth.uid()) or (select app_private.is_admin()))
   with check (submitted_by_user_id = (select auth.uid()) or (select app_private.is_admin()));
+
+create policy upload_duplicate_reviews_owner_select
+  on public.upload_duplicate_reviews for select to authenticated
+  using (
+    (select app_private.is_admin())
+    or exists (
+      select 1
+      from public.quick_upload_submissions s
+      where s.id = submission_id
+        and s.submitted_by_user_id = (select auth.uid())
+    )
+  );
+create policy upload_duplicate_reviews_owner_update
+  on public.upload_duplicate_reviews for update to authenticated
+  using (
+    (select app_private.is_admin())
+    or exists (
+      select 1
+      from public.quick_upload_submissions s
+      where s.id = submission_id
+        and s.submitted_by_user_id = (select auth.uid())
+    )
+  )
+  with check (
+    (select app_private.is_admin())
+    or exists (
+      select 1
+      from public.quick_upload_submissions s
+      where s.id = submission_id
+        and s.submitted_by_user_id = (select auth.uid())
+    )
+  );
 
 grant insert, select on table public.attachments to authenticated;
 create policy attachments_owner_or_admin_select

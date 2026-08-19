@@ -1,13 +1,13 @@
 # Dormitory Management v2 — Database Schema for Review
 
-Status: proposed physical schema, review only. Nothing in this document or the companion SQL file has been applied to Firebase, Supabase, Airtable, or production.
+Status: accepted platform and business decisions incorporated; physical schema remains review-only. Nothing in this document or the companion SQL file has been applied to Firebase, Supabase, or production.
 
 Companion DDL: `docs/v2-supabase-schema.sql`  
 Local smoke test: `docs/v2-supabase-schema-smoke.sql`
 
 ## 1. Recommendation
 
-Use **Supabase/PostgreSQL as the v2 source of truth** and build the editable Financial Ledger inside the authenticated v2 application. Airtable may be used later as a one-way review/reporting surface, but it should not be a second editable source of truth.
+Use **Supabase/PostgreSQL as the v2 source of truth** and build the editable Financial Ledger inside the authenticated v2 application. Airtable is not part of v2.
 
 Why this fits the requirements:
 
@@ -18,20 +18,19 @@ Why this fits the requirements:
 - Storage can hold private supporting files while PostgreSQL stores checksums and typed links.
 - The schema supports SQL views/functions for one dashboard calculation contract and human-readable CSV exports.
 
-Airtable's Interface Designer is attractive for fast internal editing, but the financial rules here depend on cross-table constraints, atomic confirmation, immutable provenance, reliable audit history, and exact reporting. Those should live in PostgreSQL. Two-way Supabase/Airtable editing would reintroduce the same dual-source problem that v2 is intended to remove.
-
 ## 2. Non-negotiable data rules
 
 1. A Rent Charge, an Invoice, a Payment, a Payment Allocation, and an Attachment are different records.
 2. A reminder never creates, reserves, or counts an invoice.
 3. A new invoice exists only after an authenticated human confirms it.
-4. An invoice reference is permanently unique within its approved Invoice Sequence Scope, including void and superseded invoices. A used number is not recycled.
+4. Each Contract owns one Invoice Sequence Scope. Contract `D10156` permits `D10156-INV-Z001`, `D10156-INV-Z002`, and so on; the reference is permanently unique, including void and superseded invoices.
 5. `by_who` means the authenticated uploader/submitter. It is stored as immutable `submitted_by_user_id`; confirmer and later editor identities are separate.
 6. Confirmed Financial Ledger rows are never hard-deleted through the application. Corrections use `void` or `superseded`, with audit events.
 7. An anomaly is a review signal. Automated rules may open or reopen a flag, but only a human review may resolve/unflag it.
-8. Money is stored as integer minor units plus a three-letter currency code.
+8. P0 canonical money is HKD. A source document may be HKD or CNY/RMB; CNY original amount and approved conversion evidence are preserved separately.
 9. New canonical invoices have a known issue timestamp. A legacy `is_issued` flag without historical evidence remains `unknown_legacy`; v2 does not invent an issue date.
 10. Dashboard, Invoice Detail, Payment Details, drill-downs, and CSV call the same reporting contract.
+11. A duplicate upload always requires a human decision. Replacement creates a new immutable attachment version and never overwrites old evidence.
 
 ## 3. Source-of-truth map
 
@@ -42,8 +41,10 @@ Airtable's Interface Designer is attractive for fast internal editing, but the f
 | Money received | `payments` | Payment advice file or invoice status |
 | Rent settled | `payment_allocations` | Presence of a receipt URL |
 | Invoice numbering | `invoice_sequences` + unique invoice index | Suggested next number |
+| CNY conversion | `exchange_rates` + original amount fields | Current display rate without date/source |
 | Uploaded by whom | `submitted_by_user_id` snapshots | Counterparty, confirmer, or last editor |
 | Supporting evidence | `attachments` + `attachment_links` | Scattered URL columns |
+| Duplicate upload decision | `upload_duplicate_reviews` | Automatic overwrite or file deletion |
 | Human anomaly decision | `invoice_anomaly_reviews` | Current boolean flag only |
 | Migration trace | `import_batches`, `legacy_import_rows`, `migration_id_map` | Renamed/deleted legacy rows |
 
@@ -60,6 +61,7 @@ erDiagram
     OCCUPANCIES ||--o{ RENT_CHARGES : produces
     RENT_CHARGES ||--o{ INVOICE_ISSUANCE_REMINDERS : prompts
     INVOICE_SEQUENCES ||--o{ FINANCIAL_LEDGER : scopes_invoice
+    EXCHANGE_RATES ||--o{ FINANCIAL_LEDGER : converts_source_amount
     FINANCIAL_LEDGER ||--o| INVOICE_DETAILS : invoice_extension
     FINANCIAL_LEDGER ||--o| DEPOSIT_DETAILS : deposit_extension
     FINANCIAL_LEDGER ||--o| UTILITY_PAYMENT_DETAILS : utility_extension
@@ -70,6 +72,7 @@ erDiagram
     PAYMENTS ||--o{ PAYMENT_ALLOCATIONS : allocates
     RENT_CHARGES ||--o{ PAYMENT_ALLOCATIONS : settles
     UPLOAD_BATCHES ||--o{ QUICK_UPLOAD_SUBMISSIONS : groups
+    QUICK_UPLOAD_SUBMISSIONS ||--o{ UPLOAD_DUPLICATE_REVIEWS : requires_decision
     QUICK_UPLOAD_SUBMISSIONS o|--o| FINANCIAL_LEDGER : confirms_to
     ATTACHMENTS ||--o{ ATTACHMENT_LINKS : linked_through
 ```
@@ -79,7 +82,7 @@ erDiagram
 | Role | Financial Ledger | Quick Upload | Anomalies | Export | Master data |
 | --- | --- | --- | --- | --- | --- |
 | `admin` | Read/edit/confirm/void/supersede | All submissions | Review and close | Allowed | Manage |
-| `uploader` | No access | Create/edit own draft, submit, see own status | No access | No access | No access |
+| `uploader` | No access | Submit all three P0 types, edit own draft, decide duplicate prompt, see own status | No access | No access | No access |
 | `viewer` | No P0 access | No P0 write | No access | No access | No access |
 
 The SQL draft enables RLS on every `public` table, gives no access to `anon`, and does not give authenticated clients hard-delete permission. Admin checks use the database `profiles.role`; they do not trust editable user metadata. The custom v2 admin screen should call reviewed database transactions/RPCs for high-risk corrections rather than exposing Supabase Studio to day-to-day users.
@@ -117,7 +120,7 @@ Property is the managed location. Accommodation Space is an optional room/bed-le
 
 #### `contracts`
 
-Stores approved contract period, payer/company, property, billing day, default rent, and currency. Contract number is unique within a client company after conservative normalization.
+Stores approved contract period, payer/company, property, billing day, default rent, and currency. `contract_number` is globally unique and must match `^D[0-9]{5}$`, for example `D10156`.
 
 #### `occupancies`
 
@@ -133,7 +136,7 @@ Key rule: a charge exists independently of invoice and payment records.
 
 #### `invoice_sequences`
 
-Defines the human-approved numbering boundary. `scope_key` is a stable identifier such as an approved company/contract series. `next_number_hint` is advisory only; reading it does not reserve anything.
+One-to-one child of Contract. The database derives `scope_key = D10156` and `prefix = D10156-INV-Z` from the Contract, so company- or property-level free-form sequences cannot be introduced. `next_number_hint` is advisory only; reading it does not reserve anything.
 
 #### `financial_ledger`
 
@@ -145,8 +148,11 @@ The canonical admin register for exactly three P0 types: `invoice`, `deposit`, a
 | `reference_number` | Human-facing reference; invoice number for invoice entries |
 | `normalized_reference_number` | Generated conservative normalization for matching/uniqueness |
 | `invoice_sequence_id` | Required only for invoice entries |
+| `invoice_sequence_number` | Parsed `001`–`999` integer used for uniqueness and gap detection |
 | `entry_date` | Common UI `date` |
-| `amount_minor`, `currency` | Exact amount representation |
+| `amount_minor`, `currency` | Canonical HKD amount used by ledger/dashboard/export |
+| `original_amount_minor`, `original_currency` | Amount printed on the source document; HKD or CNY |
+| `fx_rate_id` | Required for CNY and forbidden for original HKD |
 | `submitted_by_user_id` | Immutable Auth uploader; UI `by_who` |
 | `submitted_by_label_snapshot` | Name/email at submission time |
 | `confirmed_by_user_id`, `confirmed_at` | Human confirmation identity/time |
@@ -163,7 +169,7 @@ unique (invoice_sequence_id, normalized_reference_number)
 where entry_type = 'invoice'
 ```
 
-It includes confirmed, void, and superseded invoices, so an issued number cannot be recycled. Historical duplicates that violate this rule stay in `legacy_import_rows` for human classification; they are not silently inserted as two canonical invoices.
+It includes confirmed, void, and superseded invoices, so an issued number cannot be recycled. Historical duplicates that violate this rule stay in `legacy_import_rows` for human classification; they are not silently inserted as two canonical invoices. Insert/update validation also checks the exact Contract prefix: a ledger invoice under Contract `D10156` cannot save `D99999-INV-Z001`.
 
 #### `invoice_details`
 
@@ -173,6 +179,12 @@ One-to-one invoice extension of a ledger row. Holds known/unknown legacy issue-t
 
 The authoritative breakdown of an invoice. Every line has a type, description, coverage period, and amount. Rent lines must link to `rent_charges`; non-rent lines do not enter rent dashboard totals. A deferred database check requires the line total to equal the invoice ledger amount at transaction commit.
 
+#### `exchange_rates`
+
+Append-only approved CNY-to-HKD evidence. `hkd_per_source_unit` means HKD per CNY and is stored with effective date, retrieval time, source reference, and confirmer. The HKD amount must exactly equal the rounded original CNY minor units multiplied by this rate.
+
+Production automation uses the HKMA daily Open API and selects the latest effective date not later than the Hong Kong upload date. This handles weekends and holidays deterministically. Google Finance may be a visual/manual cross-check, but its feed is not automatically captured or used commercially without approved rights.
+
 ### 6.3 Deposits and utilities
 
 #### `deposits` and `deposit_details`
@@ -181,7 +193,7 @@ The authoritative breakdown of an invoice. Every line has a type, description, c
 
 #### `utility_expenses`
 
-Represents a utility bill/obligation for a property and billing period. It is separate from proof that money was paid.
+Represents a utility bill/obligation for a property and billing period. It is separate from proof that money was paid. A CNY bill stores original CNY, approved rate evidence, canonical HKD, and a readable conversion remark.
 
 #### `utility_payment_details` and `utility_payment_allocations`
 
@@ -191,7 +203,7 @@ The details table is the one-to-one extension of a `utility_payment` ledger row.
 
 #### `payments`
 
-A confirmed movement of money. Payment advice and screenshots do not create this row until human confirmation. It includes direction, reference, payment timestamp, amount, currency, submitter, confirmer, status, and legacy provenance.
+A confirmed movement of money. Payment advice and screenshots do not create this row until human confirmation. It includes direction, reference, payment timestamp, canonical HKD amount, original HKD/CNY amount, approved FX evidence where required, submitter, confirmer, status, and legacy provenance.
 
 #### `payment_allocations`
 
@@ -228,13 +240,17 @@ Groups a batch of the same selected P0 type. It records the authenticated submit
 
 #### `quick_upload_submissions`
 
-The staging row shown by the QR-accessible page. It stores the user-entered common fields, optional extraction suggestions, validation results, idempotency key, and review state. Only `confirmed` submissions can point to a resulting Financial Ledger row, and one submission can confirm only once.
+The staging row shown by the QR-accessible page. Every authenticated uploader may submit all three P0 types. It stores the user-entered common fields, Contract sequence for invoices, original/canonical money, optional extraction suggestions, validation results, idempotency key, and review state. Only `confirmed` submissions can point to a resulting Financial Ledger row, and one submission can confirm only once.
 
 LLM/OCR suggestions stay in JSON suggestion fields and are never authoritative. The user edits and confirms structured fields before ledger creation.
 
 #### `attachments` and `attachment_links`
 
-Stores private-object metadata, SHA-256, MIME type, size, document kind, uploader, and scan state. Explicit links connect a file to a submission, ledger entry, payment, or contract. One link row has exactly one target, so orphaned/ambiguous URL fields are eliminated.
+Stores private-object metadata, SHA-256, MIME type, size, document kind, uploader, scan state, and immutable version links. Explicit links connect a file to a submission, ledger entry, payment, or contract. One link row has exactly one target, so orphaned/ambiguous URL fields are eliminated.
+
+#### `upload_duplicate_reviews`
+
+One detected duplicate candidate and its human decision. Match evidence may come from exact SHA-256 or a business key. The uploader must choose `cancel_upload`, `use_existing_attachment`, `replace_with_new_version`, or `keep_as_distinct`; replacement/distinct decisions require a note. A decision cannot overwrite the prior decision, ledger row, or stored object. Approved replacement creates a new Attachment with `supersedes_attachment_id` and preserves the earlier version.
 
 ### 6.7 Audit, migration, and parity evidence
 
@@ -252,7 +268,7 @@ Durable mapping from `(legacy_source, legacy_id)` to a canonical table/UUID. Its
 
 #### `reconciliation_runs` and `reconciliation_differences`
 
-Store before/after parity evidence by period, property, company, resident, status, and currency. Every difference is classified as unexplained, approved correction, legacy ambiguity, or expected structural normalization.
+Store before/after parity evidence by period, property, company, resident, status, canonical HKD, and original source currency. Every difference is classified as unexplained, approved correction, legacy ambiguity, or expected structural normalization.
 
 ## 7. Dashboard calculation contract
 
@@ -297,9 +313,9 @@ Supabase Studio/Table Editor should remain a developer/DBA tool. Normal admin us
 1. Freeze and verify the 2026-08-19 Firebase backup as rollback evidence.
 2. Audit every legacy collection/field and define adapters.
 3. Load raw rows into `legacy_import_rows` in a local/test Supabase project only.
-4. Produce duplicate, missing-date, amount, relationship, and currency reports.
+4. Produce duplicate, missing-date, amount, relationship, original-currency, and FX-evidence reports.
 5. Copy valid rows into canonical tables and populate `migration_id_map`.
-6. Run reconciliation by total/month/property/company/resident/status/currency.
+6. Run reconciliation by canonical HKD total/month/property/company/resident/status, with a separate original-currency and FX-evidence breakdown.
 7. Run the migration a second time and prove it creates zero extra canonical rows.
 8. Rehearse restore/rollback.
 9. Ask for explicit approval before any production migration, Firebase write, or deployment.
@@ -308,14 +324,20 @@ The first migration is copy-forward. Legacy Firebase remains read-only during ve
 
 ## 10. Decisions required before schema freeze
 
-1. **Invoice Sequence Scope:** exact boundary for each existing series—client company, contract, property, or another approved key.
-2. **Currencies:** HKD only for P0, or multi-currency from launch.
-3. **Bed-level occupancy:** required now, or optional until later.
-4. **Uploader scope:** whether non-admin uploaders may submit all three ledger types.
-5. **Payment allocation:** how prepayments, overpayments, refunds, and credit notes are treated operationally.
-6. **Utility evidence:** whether screenshots represent a bill, a payment, or either after human classification.
-7. **Airtable:** no integration, or a one-way read-only mirror for selected non-sensitive views. Two-way editing is not recommended.
-8. **Retention/privacy:** attachment retention, virus scanning, OCR/LLM provider, processing location, and deletion policy.
+Resolved on 2026-08-19:
+
+- Invoice Sequence Scope is one Contract; Contract `D10156` owns references `D10156-INV-Z001` onward.
+- Canonical P0 currency is HKD; source documents may preserve CNY/RMB with approved conversion evidence.
+- Non-admin authenticated uploaders may submit all three P0 types but cannot confirm them or access the admin ledger.
+- Duplicate uploads require a human choice and never overwrite existing evidence.
+- Supabase/PostgreSQL is canonical; Airtable is not used.
+
+Still open:
+
+1. **Bed-level occupancy:** required now, or optional until later.
+2. **Payment allocation:** how prepayments, overpayments, refunds, and credit notes are treated operationally.
+3. **Utility evidence:** whether screenshots represent a bill, a payment, or either after human classification.
+4. **Retention/privacy:** attachment retention, virus scanning, OCR/LLM provider, processing location, and deletion policy.
 
 ## 11. Review status
 

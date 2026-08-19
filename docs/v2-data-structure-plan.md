@@ -59,7 +59,9 @@ flowchart LR
 | `submitted_by_label_snapshot` | 提交當刻的 readable display name/email，供 table/export 核對 |
 | `submitted_at` | Authenticated user 提交或上傳的時間 |
 | `amount_minor` | Integer minor units |
-| `currency` | Explicit currency code；P0 預設值仍需確認 |
+| `currency` | Canonical currency，P0 固定 `HKD` |
+| `original_amount_minor`, `original_currency` | 上載文件原額；P0 只接受 `HKD` 或 `CNY`（UI 可顯示 RMB） |
+| `fx_rate_id` | CNY 文件必填，連到已確認的 CNY→HKD rate evidence；HKD 文件為空 |
 | `remarks` | Human-entered notes |
 | `status` | `confirmed`, `void`, or `superseded`; unconfirmed data 留在 submission |
 | `attachment_ids` | Linked supporting files |
@@ -78,7 +80,8 @@ Type-specific detail：
 
 ### Invoice uniqueness and human issuance
 
-- Invoice uniqueness 由 `(invoice_sequence_scope, normalized_reference_number)` 定義；scope 必須在 schema freeze 前由 field audit 確認。
+- 每份 Contract 擁有一個 Invoice Sequence Scope。合約號碼固定 `D` 加五位數，例如 `D10156`；invoice reference 固定 `{contract_number}-INV-Z{三位數}`，例如 `D10156-INV-Z001`。
+- Invoice uniqueness 由 `(invoice_sequence_id, normalized_reference_number)` 定義；另保存數字序號供 gap detection。
 - 若採用 proposed Supabase/PostgreSQL schema，`financial_ledger` 的 partial unique index 會在確認 transaction 內原子保留 `(invoice_sequence_id, normalized_reference_number)`；不另設一份可漂移的 registry table。若最終仍用 Firestore，才需要等價的 transaction registry document。
 - 號碼正規化只處理大小寫、首尾空白和已批准的分隔符規則，不可把兩個原本不同的號碼誤合併。
 - Reminder 可建議 next expected number 和開票日期，但只有人按下確認後才會建立 `financial_ledger` invoice entry。
@@ -97,7 +100,7 @@ Type-specific detail：
 P0 rules：
 
 - duplicate reference number 或高度相似 business duplicate；
-- sequence gap，例如同一 scope 由 `Z004` 跳到 `Z006`，且沒有 void/reserved/explanation；
+- sequence gap，例如同一 `D10156` scope 由 `D10156-INV-Z004` 跳到 `D10156-INV-Z006`，且沒有 void/reserved/explanation；
 - amount outlier，例如 expected/previous amount 約 `$3,300`，新值變成 `$300`；threshold 必須 configurable；
 - coverage date gap、overlap、start-after-end 或 period length 不符合 schedule；
 - 缺少 reference/date/submitted-by identity/type/amount/currency 或必要關聯 ID；
@@ -110,12 +113,18 @@ P0 rules：
 `quick_upload_submissions` 保存：
 
 - `reference_number`, `entry_date`, `type`, `amount_minor`, `currency`, `remarks`；
+- canonical `amount_minor/currency=HKD`，以及 source document 的 `original_amount_minor/original_currency`；
+- CNY 文件的 rate evidence：HKD per CNY、effective date、retrieved time、source reference 和 confirmer；remarks 顯示原 CNY 金額、rate 與 HKD 結果；
 - Auth 自動填入的 `submitted_by_user_id`、readable label snapshot 和 submit time；
 - optional attachment、file hash、extraction suggestions 和 validation results；
 - `status`: `draft`, `pending_review`, `confirmed`, `rejected`；
 - submitter、reviewer、timestamps 和 idempotency key。
 
 QR code 只包含 Quick Upload route，不包含 token、帳戶或 business data。登入後回到同一頁；一般 authenticated uploader 提交 `pending_review`，只有有權限的 admin/finance confirmer 可以 transactionally 建立 ledger entry。Admin 自己提交時也要經 final confirmation。
+
+所有 authenticated uploader 都可提交 `invoice`、`deposit`、`utility_payment`。若 SHA-256 或 business key 命中重複，畫面必須要求 user 選擇取消、沿用現有附件、申請新附件版本，或確認為另一筆合法紀錄。所謂「replace」不會 overwrite：新檔案建立新 attachment row，舊檔保留並以 supersede link 串起。
+
+P0 報表基準貨幣固定 HKD。Production 自動換算優先使用 HKMA daily CNY rate，取不晚於香港上載日期的最新 available effective date。Google Finance 只可作人工 cross-check；未確認商業資料使用權前，不建立自動抓取或保存 feed 的流程。
 
 ### Monthly reporting read model
 
@@ -152,6 +161,9 @@ KPI 不使用四個彼此獨立的查詢結果。必須由同一批已分類的 
 9. 測試 Financial Ledger inline edit 的 validation、version conflict、audit history，以及 invoice detail/dashboard reconciliation。
 10. 測試 QR route 不含 credential；未登入會先進 Auth，非 admin submission 只進 pending review，確認後才建立一筆 ledger entry。
 11. 測試 Quick Upload retry idempotency、file hash duplicate 和同一 reference duplicate。
+12. 測試 `D10156` 只能建立 `D10156-INV-Z001` 類型 reference，跨合約 prefix 與不符合三位序號的 reference 均被拒絕。
+13. 測試 CNY 原額、HKD per CNY rate、HKD rounding、rate effective date 和 remarks；錯誤換算不能進 pending review 或 confirmed ledger。
+14. 測試 uploader 可提交三種 P0 type；duplicate decision 必須由 user 明確選擇，而且 replacement 仍保留舊 attachment evidence。
 
 ## Acceptance criteria
 
@@ -161,6 +173,8 @@ KPI 不使用四個彼此獨立的查詢結果。必須由同一批已分類的 
 - 租盤明細、payment details、dashboard 對相同月份和 cutoff 顯示相同的應收總額，差異可由明確 scope（租金／押金／管理費）解釋。
 - migration 可重跑且不重複建立 ledger；每筆新資料可追溯到 legacy document ID。
 - 同一 invoice sequence scope 不能存在兩筆 confirmed invoice 使用相同 normalized reference。
+- 每份合約只有一個 sequence；Contract `D10156` 的 invoice 必須符合 `D10156-INV-Z999` pattern。
+- Dashboard/ledger/export 的 canonical money 只有 HKD；CNY source document 保留原額和 rate evidence，換算差一分也不能確認。
 - Reminder 到期只顯示通知；在 human confirm 前，invoice count、issued amount 和 ledger row count都不增加。
 - 所有 open invoice anomaly 都可 drill down；human unflag 必須有 reviewer、時間和 note，history 不可消失。
 - Financial Ledger、Invoice Detail 和 dashboard 對相同 filter/cutoff 的 reference、date、amount 和聚合結果差異為 0。

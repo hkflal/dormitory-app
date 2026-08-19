@@ -20,6 +20,10 @@ _Avoid_: House, dorm, site
 A time-bounded assignment of a resident to a property or accommodation space.
 _Avoid_: Placement, assignment, housed status
 
+**Contract**:
+The accommodation agreement identified by a globally unique reference in the form `D` plus five digits, for example `D10156`.
+_Avoid_: Invoice series, company code
+
 ## Billing and payment
 
 **Rent Charge**:
@@ -31,8 +35,8 @@ A billing document that has been explicitly confirmed and issued for one or more
 _Avoid_: Future charge, auto-generated record, payment request
 
 **Invoice Sequence Scope**:
-The contract, client-company series, or other approved numbering boundary within which invoice reference numbers must be unique and sequential.
-_Avoid_: Global sequence, invoice prefix
+The single Contract that owns one invoice sequence. Its invoice references use the exact form `{contract_number}-INV-Z{three_digits}`, for example `D10156-INV-Z001`.
+_Avoid_: Company sequence, global sequence, free-form invoice prefix
 
 **Invoice Issuance Reminder**:
 A notice that an invoice is expected to be prepared by a human. It is not an invoice, draft invoice, or reserved financial record.
@@ -74,6 +78,18 @@ _Avoid_: Document ID, database ID
 The authenticated user account that uploaded or manually submitted a financial record. It is immutable provenance and is distinct from the user who later confirms or edits the record.
 _Avoid_: Counterparty, confirmed by, last edited by
 
+**Canonical Amount**:
+The HKD amount used by v2 ledgers, dashboard calculations, reconciliation, and exports.
+_Avoid_: Original foreign-currency amount, display amount
+
+**Original Amount**:
+The amount and currency printed on the source document. P0 accepts HKD or CNY; the UI may label CNY as RMB.
+_Avoid_: Converted HKD amount
+
+**FX Rate Evidence**:
+The approved CNY-to-HKD rate, expressed as HKD per CNY, together with its effective date, retrieval time, source, and confirmer.
+_Avoid_: Current rate, estimated conversion
+
 ## Records and reporting
 
 **Attachment**:
@@ -87,6 +103,14 @@ _Avoid_: General ledger posting, payment advice, uploaded file
 **Quick Upload Submission**:
 An authenticated draft containing a selected financial type, common fields, and optional attachment while it awaits validation or confirmation.
 _Avoid_: Ledger entry, confirmed invoice
+
+**Duplicate Upload Review**:
+A human decision on a detected file or business-record match: cancel, use the existing attachment, add a new attachment version, or keep it as a distinct record.
+_Avoid_: Automatic overwrite, automatic duplicate deletion
+
+**Attachment Replacement**:
+A new immutable attachment version linked to the file it supersedes. The earlier file remains available for audit.
+_Avoid_: File overwrite, delete-and-reupload
 
 **Cutoff**:
 The date and time through which issued, received, outstanding, and other time-sensitive metrics are calculated.

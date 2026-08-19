@@ -4,7 +4,7 @@
 - Date: 2026-08-19
 - Development branch: `codex/v2-data-structure`
 - Legacy baseline: upstream `main`
-- Related documents: `CONTEXT.md`, `docs/v2-data-structure-plan.md`, `docs/v2-database-schema.md`, `docs/v2-supabase-schema.sql`, `docs/v2-supabase-schema-smoke.sql`, `docs/backup-2026-08-19.md`
+- Related documents: `CONTEXT.md`, `docs/v2-data-structure-plan.md`, `docs/v2-database-schema.md`, `docs/v2-supabase-schema.sql`, `docs/v2-supabase-schema-smoke.sql`, `docs/adr/0001-supabase-canonical-database.md`, `docs/backup-2026-08-19.md`
 
 ## 1. Product summary
 
@@ -45,7 +45,7 @@ The current dashboard emphasizes totals but does not consistently expose cutoff,
 
 ### 2.6 Invoice issuance and integrity are not controlled as one lifecycle
 
-The current system has several automatic invoice-generation paths but no single uniqueness boundary, reminder-only workflow, or durable anomaly review. Duplicate references, missing numbers such as a jump from `Z004` to `Z006`, unusual amount changes such as `$3,300` to `$300`, and misaligned coverage dates can pass through without one consistent review queue.
+The current system has several automatic invoice-generation paths but no single uniqueness boundary, reminder-only workflow, or durable anomaly review. Duplicate references, missing numbers such as a jump from `D10156-INV-Z004` to `D10156-INV-Z006`, unusual amount changes such as `$3,300` to `$300`, and misaligned coverage dates can pass through without one consistent review queue.
 
 ### 2.7 Financial records do not have one admin register
 
@@ -116,7 +116,11 @@ Every dashboard card, Payment Details total, rent-detail total, drill-down, and 
 ### 6.2 Money and date rules
 
 - Store and calculate money in integer minor units; format decimals only for display.
-- Every amount has an explicit currency.
+- P0 canonical amounts are HKD. Rent, invoice lines, payment allocations, dashboard totals, and exports never mix currencies.
+- An uploaded source document may contain HKD or CNY (displayed as RMB in the UI). Preserve its original minor-unit amount and currency separately from the converted HKD amount.
+- CNY conversion stores the HKD-per-CNY rate, effective date, retrieval time, source reference, and human confirmer. `canonical_hkd_minor = round(original_cny_minor × hkd_per_cny)`.
+- The human-readable remarks include the original CNY amount, rate, HKD result, and rate date/source.
+- Use the HKMA daily CNY rate as the production automation source, selecting the latest available effective date on or before the Hong Kong upload date. Google Finance may be shown as a manual cross-check only; do not automate or store its feed for commercial use without approved rights.
 - Store timestamps in UTC and display dates in `Asia/Hong_Kong`.
 - Coverage dates, issue dates, due dates, payment dates, upload dates, and record timestamps are separate fields.
 - Missing historical timestamps remain unknown. They are never inferred from a current boolean flag.
@@ -153,6 +157,7 @@ Every v2 record created from legacy data must retain its legacy collection and d
 - A reminder is not an invoice and cannot change invoice counts or issued amounts.
 - Only an explicit human confirmation may create a confirmed invoice record.
 - Invoice references are unique within an approved Invoice Sequence Scope and are reserved atomically at confirmation time.
+- Each Contract owns exactly one Invoice Sequence Scope. Contract references use `D` plus five digits, and invoice references use `{contract_number}-INV-Z{three_digits}`, for example `D10156-INV-Z001`.
 - A number suggestion may assist the user but cannot save, issue, or reserve an invoice automatically.
 
 ### 6.7 Financial Ledger boundaries
@@ -301,7 +306,7 @@ Stage 3 reconciliation gate:
 - Migration runs first against a local/test Supabase project using a copy of the verified Firebase export; Stage 1 legacy behavior tests may still use the Firebase Emulator.
 - The migration is deterministic and idempotent: a second run produces no extra records or changes.
 - Physical document counts may change because of normalization or deduplication, but the canonical business row set, money totals, date coverage, and relationships must remain equivalent.
-- Compare legacy and v2 by overall total, month, property, client company, resident, charge type, invoice status, payment status, and currency.
+- Compare legacy and v2 by overall HKD total, original currency, month, property, client company, resident, charge type, invoice status, and payment status.
 - Compare all dashboard KPIs and all CSV exports before and after.
 - Any intentional correction must be listed row by row, approved, and excluded from the parity expectation only after approval.
 - No production migration runs until backup restore has been rehearsed and the user approves the migration and rollback plan.
@@ -317,7 +322,7 @@ The dashboard must support global filters for:
 - resident;
 - charge/document type;
 - invoice/payment status;
-- currency.
+- original source currency (`HKD` or `CNY`); canonical dashboard totals remain HKD.
 
 P0 insights for v2 release:
 
@@ -369,13 +374,15 @@ The user chooses or confirms:
 - `date`, stored as canonical `entry_date`;
 - `type`: `invoice`, `deposit`, or `utility_payment`;
 - `amount`, stored as integer minor units;
-- `currency`;
+- canonical HKD amount;
+- original amount and currency (`HKD` or `CNY`, with CNY displayed as RMB);
+- for CNY: approved HKD-per-CNY rate evidence and a generated readable conversion remark;
 - `remarks`;
 - optional file/camera attachment.
 
 The form displays `by_who` as a read-only Auth-derived field stored as `submitted_by_user_id`, together with a readable display-name/email snapshot and submission time. It cannot be typed or changed by the uploader.
 
-Type-specific fields appear after type selection. Invoice requires sequence scope, coverage dates, issue/due dates, and relevant resident/company/property/contract links. Deposit and utility-payment fields follow the definitions in `docs/v2-data-structure-plan.md`.
+Type-specific fields appear after type selection. Invoice requires a Contract, its one-to-one sequence scope, a matching reference such as `D10156-INV-Z001`, coverage dates, issue/due dates, and relevant resident/company/property links. Deposit and utility-payment fields follow the definitions in `docs/v2-data-structure-plan.md`.
 
 #### 7.5.2 Auth and confirmation workflow
 
@@ -384,11 +391,12 @@ Type-specific fields appear after type selection. Invoice requires sequence scop
 3. User enters the common fields manually or uploads/captures a file.
 4. Deterministic parsing/OCR may prefill suggestions; an optional free/local or free-tier LLM may suggest mappings.
 5. The page validates required fields, amount/date format, file hash, reference uniqueness, likely duplicates, and invoice anomaly rules.
-6. User reviews the exact ledger row and attachment links that would be created.
-7. A non-admin authenticated uploader submits `pending_review`; no Financial Ledger row is created yet.
-8. An admin/finance confirmer reviews and explicitly confirms or rejects the submission. An admin's own submission still requires a final confirmation step.
-9. Confirmation transactionally creates one Financial Ledger entry, attachment/audit links, enforces the invoice sequence/reference unique key, and creates any non-blocking anomaly flags.
-10. The submission records the resulting ledger ID and cannot be confirmed a second time.
+6. If an exact file hash or likely business duplicate is found, the uploader must choose: cancel, use the existing attachment, request a new attachment version, or confirm it is a distinct record. No option overwrites or deletes existing evidence.
+7. User reviews the exact ledger row, conversion evidence, duplicate decision, and attachment links that would be created.
+8. Any authenticated non-admin uploader may submit all three P0 types as `pending_review`; no Financial Ledger row is created yet.
+9. An admin/finance confirmer reviews and explicitly confirms or rejects the submission. An admin's own submission still requires a final confirmation step.
+10. Confirmation transactionally creates one Financial Ledger entry, attachment/audit links, enforces the invoice sequence/reference unique key, and creates any non-blocking anomaly flags.
+11. The submission records the resulting ledger ID and cannot be confirmed a second time.
 
 The page also supports a same-type batch of at least 20 files. Shared values may be applied across selected rows, but every row keeps independent validation, confirmation, success/failure, and idempotency state.
 
@@ -407,9 +415,13 @@ Acceptance criteria:
 - Scanning the QR code reaches Quick Upload, requires Auth, and returns to the intended page after login.
 - Inspecting the QR payload reveals no credential, user data, reference number, or privileged query parameter.
 - A non-admin submission cannot directly create or edit a Financial Ledger entry.
+- A non-admin uploader can submit `invoice`, `deposit`, and `utility_payment`, but each remains pending until an authorized human confirms it.
 - Confirming one valid submission creates exactly one ledger entry and one auditable link back to the submission.
 - Cancelling or rejecting before confirmation creates no permanent Financial Ledger entry.
 - The invoice type cannot confirm a duplicate sequence-scope/reference key.
+- A pending invoice upload must match its Contract format, for example Contract `D10156` permits `D10156-INV-Z001` but rejects `D99999-INV-Z001`.
+- A CNY source keeps its original amount and approved rate evidence; an incorrect HKD calculation is rejected.
+- A duplicate prompt cannot silently replace a ledger row or file. Choosing replacement creates a new attachment version and preserves the prior file.
 - A 20-file same-type batch can be reviewed without re-entering approved shared fields.
 - Retrying a confirmed submission or batch is idempotent and creates no duplicate financial record.
 
@@ -462,7 +474,7 @@ CSV contract:
 - RFC-compatible quoting and escaping.
 - Formula-injection protection for cells beginning with `=`, `+`, `-`, or `@`.
 - Stable, documented canonical headers with a schema version.
-- Raw numeric amount columns plus currency; no currency symbols inside numeric cells.
+- Raw canonical HKD amount, original amount/currency, FX rate/effective date/source where applicable; no currency symbols inside numeric cells.
 - ISO 8601 dates/timestamps and the export timezone.
 - Canonical IDs and legacy IDs where users need reconciliation.
 - File name includes table, date span, and export timestamp.
@@ -485,7 +497,8 @@ Optional P1 export: XLSX with frozen header/index/primary-key columns and readab
 
 #### 7.8.1 Unique invoice confirmation
 
-- Define an Invoice Sequence Scope for every invoice series before migration.
+- Every Contract owns exactly one Invoice Sequence Scope. Contract number must match `^D[0-9]{5}$`.
+- A reference in that scope must match `^{contract_number}-INV-Z[0-9]{3}$`; for example Contract `D10156` uses `D10156-INV-Z001`, `D10156-INV-Z002`, and so on.
 - A confirmed invoice is unique by `(sequence_scope, normalized_reference_number)`.
 - Reserve the uniqueness key in the same transaction that creates the confirmed Financial Ledger invoice entry.
 - Normalization handles only approved case, whitespace, and separator rules and always preserves the original reference for display.
@@ -498,7 +511,7 @@ Flag an invoice when any of these conditions is detected:
 
 - duplicate normalized reference within the same sequence scope;
 - likely business duplicate based on party, amount, date, coverage period, and linked contract/resident;
-- unexplained sequence gap, such as `Z004` followed by `Z006` with no voided, reserved, or documented `Z005`;
+- unexplained sequence gap, such as `D10156-INV-Z004` followed by `D10156-INV-Z006` with no voided, reserved, or documented `D10156-INV-Z005`;
 - amount outlier against contract/rent-charge expectation or recent comparable invoices, including a likely typo such as `$3,300` becoming `$300`;
 - coverage period gap, overlap, invalid order, unexpected duration, or misalignment with the charge/contract schedule;
 - missing reference, date, submitted-by identity, amount, currency, sequence scope, or required relationship;
@@ -517,7 +530,7 @@ Thresholds and sequence parsing are rule-versioned and configurable. A flag neve
 Acceptance criteria:
 
 - Concurrent attempts to confirm the same uniqueness key leave one confirmed invoice and one actionable conflict.
-- The fixtures `Z004 → Z006`, `$3,300 → $300`, overlapping coverage, missing mandatory field, and exact duplicate each produce the expected separate flag.
+- The fixtures `D10156-INV-Z004 → D10156-INV-Z006`, `$3,300 → $300`, overlapping coverage, missing mandatory field, and exact duplicate each produce the expected separate flag.
 - Resolving one flag does not hide other open anomalies on the same invoice.
 - Unflagging without an authenticated reviewer and non-empty note is rejected.
 - Closed anomaly history remains exportable and auditable.
@@ -539,7 +552,8 @@ Required common columns:
 - `date` (`entry_date` internally);
 - `by_who` (`submitted_by_user_id` plus readable Auth label internally; read-only);
 - `type`;
-- `amount` and currency;
+- canonical HKD `amount`;
+- original HKD/CNY amount and approved FX evidence where applicable;
 - `remarks`;
 - anomaly/status indicator;
 - attachment indicator;
@@ -595,6 +609,7 @@ For every refactor or migration candidate, compare:
 | Status | Valid transition and before/after classification |
 | Dashboard | Every card, chart, aging bucket, and drill-down |
 | Invoice integrity | Sequence scope, unique reference, reminders, anomaly status/history |
+| FX conversion | Original CNY, approved rate evidence, rounded HKD result, source date/reference |
 | Financial Ledger | Common fields, type details, version, audit actor, Invoice Detail parity |
 | CSV | Headers, rows, totals, filters, escaping, and date span |
 | Files | Attachment count, hash, metadata, retrievability, and business link |
@@ -796,18 +811,18 @@ The draft currently assumes:
 - Payment advice is evidence pending confirmation, not proof that a payment should immediately be marked paid.
 - A remote LLM is optional and disabled unless privacy and provider configuration are approved.
 - The first migration is copy-forward and preserves legacy records instead of renaming collections in place.
-- Supabase/PostgreSQL is the proposed v2 canonical store because invoice uniqueness, relationships, RLS, and reconciliation can be enforced transactionally. Airtable, if used, is a one-way review surface rather than a second editable source of truth.
+- Supabase/PostgreSQL is the approved v2 canonical store because invoice uniqueness, relationships, RLS, conversion evidence, and reconciliation can be enforced transactionally. Airtable is not part of v2.
+- Any authenticated uploader may submit all three P0 Financial Ledger types, but cannot confirm them or read the admin ledger.
+- Canonical P0 money is HKD. CNY/RMB source documents preserve original amount and approved conversion evidence.
+- Duplicate upload choices never overwrite existing records or objects; attachment replacement creates a new immutable version.
 
 Before Stage 3 schema freeze, confirm:
 
 - whether bed-level assignments are required or property-level occupancy is sufficient;
-- roles allowed to confirm payments, merge duplicates, export financial data, and approve migrations;
-- exact Invoice Sequence Scope for each existing numbering series and approved normalization rules;
-- whether authenticated non-admin users may submit every P0 ledger type or a restricted subset;
-- supported currencies and handling of overpayments/prepayments;
+- roles allowed to confirm payments, resolve duplicate candidates, export financial data, and approve migrations;
+- handling of overpayments, prepayments, refunds, and credit notes;
 - file retention period and permitted LLM/OCR processing location;
 - whether utility screenshots represent bills, payment evidence, or both in current operations;
-- final approval of Supabase as the v2 canonical store and whether any read-only Airtable mirror is needed;
 - the final priority order of P1 business-intelligence metrics.
 
 ## 15. Definition of v2 done
