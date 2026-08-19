@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test:v2": "node --test tests/v2-reporting.test.js",
     "seed": "node scripts/seed-database.js",
     "build:functions": "cd functions && npm install && npm run build",
     "export": "next build && next export",
