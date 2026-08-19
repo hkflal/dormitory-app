@@ -2,6 +2,8 @@
 
 狀態：只完成設計與隔離工作區建立；尚未執行 production migration，也尚未把 v2 deploy。
 
+完整產品範圍、分階段驗收和 release gates 以根目錄 `v2PRD.md` 為準；本文件保留作租金 KPI 與資料結構的初始技術說明。
+
 ## 目標
 
 把租金的「應收、已開票、已收、未收」變成同一份可追溯的月度 ledger，讓 dashboard、租盤明細和 payment details 使用同一個 cutoff contract。

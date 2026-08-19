@@ -7,6 +7,8 @@
 - v2 worktree：`/Users/kazaf/Documents/港舍系統-update-v2`
 - v2 branch：`codex/v2-data-structure`
 - Firebase project：`dormitory-management-6c1a5`
+- Product requirements：`v2PRD.md`
+- Domain glossary：`CONTEXT.md`
 
 ## Firebase Web SDK
 

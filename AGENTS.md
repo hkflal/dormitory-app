@@ -15,8 +15,9 @@
 
 ## 測試先行
 
+- v2 產品範圍與 release gates 以 `v2PRD.md` 為準；業務詞彙以 `CONTEXT.md` 為準。
 - 重大資料結構或 KPI 變更前，先更新 `docs/v2-data-structure-plan.md` 的 test plan 和 acceptance criteria。
-- 驗收至少包含：資料讀取 parity、`應收 = 已收 + 未收`、`應收 = 已開票 + 未開票`、cutoff date、跨月、押金排除，以及 legacy record 相容性。
+- 驗收至少包含：資料讀取 parity、`應收 = 已收 + 未收`、完整 timestamp scope 的 `應收 = 已開票 + 未開票`、legacy `issuance_unknown` 分拆、cutoff date、跨月、押金排除，以及 legacy record 相容性。
 - 測試完成前，v2 只視為 development worktree，不視為可發布版本。
 
 ## Legacy invoice history
