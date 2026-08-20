@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { CheckCircleIcon, ExclamationTriangleIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
+import { useMemo, useRef, useState } from 'react';
+import { ArrowUpTrayIcon, CheckCircleIcon, ExclamationTriangleIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
 import { V2Shell } from '../../components/v2/V2Shell';
 import { resolveDuplicateUpload, validateInvoiceReference } from '../../lib/v2/reporting';
 import styles from '../../styles/v2/dashboard.module.css';
@@ -9,13 +9,16 @@ const toMinor = (value) => Math.round(Number(value || 0) * 100);
 
 export default function UploadPage() {
   const [form, setForm] = useState({ type: 'invoice', contractNumber: 'D10156', reference: 'D10156-INV-Z007', date: '2026-08-19', originalCurrency: 'HKD', originalAmount: '3300.00', fxRate: '1.10000000', remarks: '' });
+  const attachmentInputRef = useRef(null);
   const [fileName, setFileName] = useState('');
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
   const [decision, setDecision] = useState('pending');
   const [decisionNote, setDecisionNote] = useState('');
   const [status, setStatus] = useState('');
   const canonicalMinor = useMemo(() => form.originalCurrency === 'CNY' ? Math.round(toMinor(form.originalAmount) * Number(form.fxRate || 0)) : toMinor(form.originalAmount), [form.originalAmount, form.originalCurrency, form.fxRate]);
   const update = (field, value) => setForm((current) => ({ ...current, [field]: value }));
+  const selectAttachment = (file) => setFileName(file?.name || '');
   const onTypeChange = (value) => {
     update('type', value);
     if (value === 'invoice') update('reference', `${form.contractNumber}-INV-Z007`);
@@ -45,7 +48,7 @@ export default function UploadPage() {
         <div className={styles.formGroup}><label htmlFor="original-amount">文件原始金額</label><input id="original-amount" className={styles.formControl} type="number" step="0.01" min="0.01" value={form.originalAmount} onChange={(event) => update('originalAmount', event.target.value)} required /></div>
         {form.originalCurrency === 'CNY' && <><div className={styles.formGroup}><label htmlFor="fx-rate">HKD per CNY rate</label><input id="fx-rate" className={styles.formControl} type="number" step="0.00000001" min="0.00000001" value={form.fxRate} onChange={(event) => update('fxRate', event.target.value)} required /><small>正式版採 HKMA daily rate evidence，取上載日或之前最近有效值。</small></div><div className={`${styles.conversionBox} ${styles.formGroup}`}><strong>Canonical ledger amount：HKD {(canonicalMinor / 100).toFixed(2)}</strong><span>RMB {form.originalAmount} × {form.fxRate}，換算金額只作 display；實際確認會由 server transaction 重新驗證。</span></div></>}
         <div className={`${styles.formGroup} ${styles.formGroupWide}`}><label htmlFor="remarks">Remarks</label><textarea id="remarks" className={styles.formControl} value={form.remarks} onChange={(event) => update('remarks', event.target.value)} placeholder={form.originalCurrency === 'CNY' ? `原幣 RMB ${form.originalAmount} × ${form.fxRate} = HKD ${(canonicalMinor / 100).toFixed(2)}；匯率日期及來源。` : '加入覆核人需要知道的業務背景。'} /></div>
-        <div className={`${styles.formGroup} ${styles.formGroupWide}`}><label htmlFor="attachment">附件</label><input id="attachment" className={styles.formControl} type="file" accept="image/*,.pdf" onChange={(event) => setFileName(event.target.files?.[0]?.name || '')} /><div className={styles.previewFile}>{fileName ? `已選擇：${fileName}` : '可選 payment advice、utility bill、deposit invoice 或 normal invoice。'}</div></div>
+        <div className={`${styles.formGroup} ${styles.formGroupWide}`}><label htmlFor="attachment">附件</label><div className={`${styles.attachmentPicker} ${isDraggingFile ? styles.attachmentPickerActive : ''}`} onDragEnter={(event) => { event.preventDefault(); setIsDraggingFile(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={(event) => { if (event.currentTarget === event.target) setIsDraggingFile(false); }} onDrop={(event) => { event.preventDefault(); setIsDraggingFile(false); selectAttachment(event.dataTransfer.files?.[0]); }}><input ref={attachmentInputRef} id="attachment" className={styles.visuallyHiddenFileInput} type="file" accept="image/*,.pdf" aria-describedby="attachment-status attachment-hint" onChange={(event) => selectAttachment(event.target.files?.[0])} /><button type="button" className={styles.filePickerButton} onClick={() => attachmentInputRef.current?.click()}><ArrowUpTrayIcon aria-hidden="true" />{fileName ? '更換附件' : '選擇附件'}</button><span id="attachment-status" className={styles.filePickerStatus} aria-live="polite">{fileName || '尚未選擇檔案'}</span></div><div id="attachment-hint" className={styles.previewFile}>可選 payment advice、utility bill、deposit invoice 或 normal invoice；也可拖放檔案到上方區域。</div></div>
         <div className={`${styles.previewUtility} ${styles.formGroupWide}`}><span>Preview only：可先確認重複檔案的人工決策流程。</span><button type="button" className={styles.secondaryButton} onClick={() => { setDuplicate(true); setDecision('pending'); setStatus('已載入重複檔案情景，請選擇如何處理。'); }}><ExclamationTriangleIcon aria-hidden="true" />載入重複檔案情景</button></div>
         {duplicate && <section className={`${styles.decisionPanel} ${styles.formGroupWide}`} aria-labelledby="duplicate-heading"><h3 id="duplicate-heading">發現相同 SHA-256 的附件</h3><p>已找到原附件 `attachment-demo-original`。不會自動覆蓋或刪除任何既有 evidence。</p><div className={styles.radioStack}>{[['cancel_upload', '取消這次上載'], ['use_existing_attachment', '沿用已有附件'], ['replace_with_new_version', '建立新附件版本（必填原因）'], ['keep_as_distinct', '保留為另一筆合法紀錄（必填原因）']].map(([value, label]) => <label key={value}><input type="radio" name="duplicate-decision" value={value} checked={decision === value} onChange={() => setDecision(value)} />{label}</label>)}</div>{['replace_with_new_version', 'keep_as_distinct'].includes(decision) && <input className={styles.formControl} aria-label="重複檔案決策備註" value={decisionNote} onChange={(event) => setDecisionNote(event.target.value)} placeholder="請說明為何需要保留新版本或獨立紀錄" />}</section>}
         {status && <p className={status.startsWith('已建立') ? styles.successMessage : styles.errorMessage} role="status">{status}</p>}
