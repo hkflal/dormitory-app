@@ -12,9 +12,10 @@
 - Local `HEAD`, local `main`, and `origin/main` all resolve to `fb386563d0302ac0f8f924db09096ff7ba569cf4`.
 - Local untracked `AGENTS.md` and `config.md` were preserved.
 - `account@hkflal.com` is included in the legacy `adminEmails` allowlist in `contexts/AuthContext.js`.
-- The hosted Firebase bundle was checked and is still the old release: it does not contain `account@hkflal.com` in its admin allowlist.
-- The local login repair was verified with `node scripts/qa-login-flow.cjs`, `npm run build`, `git diff --check`, and a browser login at `http://127.0.0.1:3000/login/`; the supplied account reached the admin home page.
-- Production hosting remains unchanged. No push, deployment, Firestore/Storage write, or Auth-user creation was performed.
+- The login repair was committed as `942de4a` and pushed to `origin/codex/updated-version`.
+- Firebase Hosting was deployed with `firebase deploy --only hosting --project dormitory-management-6c1a5`; Functions, Firestore rules, and Storage rules were not deployed.
+- The deployed bundle now contains `account@hkflal.com` and `auth/unauthorized-account`. A clean-browser production smoke test reached `/` and showed the account with admin navigation links.
+- `node scripts/qa-login-flow.cjs`, `npm run build`, and `git diff --check` passed. No Firestore/Storage write, Auth-user creation, migration, or seed was performed.
 
 ## Authentication boundary
 

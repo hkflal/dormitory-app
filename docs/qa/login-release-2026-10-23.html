@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Legacy login production release — 2026-10-23</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: #f4f7fb; color: #182b49; }
+    main { max-width: 980px; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { margin: 0 0 8px; font-size: 32px; }
+    h2 { margin-top: 34px; font-size: 21px; }
+    p, li { color: #536987; line-height: 1.65; }
+    .summary { padding: 18px 20px; border: 1px solid #bfe4cf; background: #effaf3; border-radius: 12px; }
+    .status { font-weight: 750; color: #137a4a; }
+    .not-run { font-weight: 750; color: #9a5a00; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; background: #fff; border: 1px solid #d7e1ef; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid #e4ebf4; text-align: left; vertical-align: top; }
+    th { background: #eaf1fa; color: #344d70; }
+    a { color: #0d5bd7; font-weight: 650; }
+    code { background: #edf2f8; padding: 2px 5px; border-radius: 4px; color: #253e64; }
+    .nav { margin-bottom: 28px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav class="nav"><a href="index.html">← QA report index</a></nav>
+    <h1>Legacy login production release</h1>
+    <p>Report date: 2026-10-23 · Source: <code>hkflal/dormitory-app</code> · Release commit: <code>942de4a</code></p>
+
+    <section class="summary">
+      <p class="status">Result: production Hosting is deployed and the supplied account passed a clean-session browser login.</p>
+      <p>Production URL: <a href="https://dormitory-management-6c1a5.web.app">dormitory-management-6c1a5.web.app</a></p>
+    </section>
+
+    <h2>Master contents table</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Version / topic</th><th>Verification status</th><th>Report</th></tr></thead>
+      <tbody>
+        <tr><td>2026-10-23</td><td>Legacy login production release</td><td class="status">Hosting deploy PASS; production browser login PASS</td><td><a href="login-release-2026-10-23.html">Current report</a></td></tr>
+        <tr><td>2026-10-23</td><td>Legacy login diagnosis and local repair</td><td class="status">Local QA PASS; hosted production old; no push/deploy</td><td><a href="login-flow-2026-10-23.html">Previous report</a></td></tr>
+        <tr><td>2026-10-23</td><td>Legacy admin allowlist update</td><td class="status">Local build PASS; browser login NOT_RUN</td><td><a href="admin-account-access-2026-10-23.html">Historical report</a></td></tr>
+      </tbody>
+    </table>
+
+    <h2>Release actions</h2>
+    <ul>
+      <li>Committed the verified login repair as <code>942de4a</code> on <code>codex/updated-version</code>.</li>
+      <li>Pushed the isolated branch to <a href="https://github.com/hkflal/dormitory-app/tree/codex/updated-version">GitHub</a>.</li>
+      <li>Ran <code>firebase deploy --only hosting --project dormitory-management-6c1a5</code>; only the Hosting site was targeted.</li>
+    </ul>
+
+    <h2>Verification evidence</h2>
+    <table>
+      <thead><tr><th>Check</th><th>Result</th><th>Evidence / limitation</th></tr></thead>
+      <tbody>
+        <tr><td>Source regression</td><td class="status">PASS</td><td><code>node scripts/qa-login-flow.cjs</code> returned <code>LOGIN_FLOW_QA_PASS</code>.</td></tr>
+        <tr><td>Production build</td><td class="status">PASS</td><td><code>npm run build</code> compiled and exported 21 static routes; only the existing Browserslist stale-data warning appeared.</td></tr>
+        <tr><td>Git whitespace check</td><td class="status">PASS</td><td><code>git diff --check</code> passed before release.</td></tr>
+        <tr><td>Firebase Hosting deploy</td><td class="status">PASS</td><td>Firebase reported upload complete, version finalized, release complete. Project: <code>dormitory-management-6c1a5</code>.</td></tr>
+        <tr><td>Live bundle check</td><td class="status">PASS</td><td>Deployed <code>_app</code> chunk contains <code>account@hkflal.com</code> and <code>auth/unauthorized-account</code>.</td></tr>
+        <tr><td>Production browser login</td><td class="status">PASS</td><td>In a clean Chrome incognito session, the supplied account reached production <code>/</code>; the page showed the account and admin links for properties, employees, financials, invoices, data management and history.</td></tr>
+        <tr><td>Production data mutation</td><td class="status">NONE</td><td>No Firestore, Storage, Auth-user creation, migration, seed, Functions, rules, or application data write was performed.</td></tr>
+        <tr><td>Wrong-password retry</td><td class="not-run">NOT_RUN</td><td>Not repeated after the successful smoke test to avoid unnecessary failed-attempt throttling.</td></tr>
+        <tr><td>Human acceptance</td><td class="not-run">PENDING</td><td>Technical release verification passed; the business owner still needs to review the live site.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Technical details</h2>
+    <p>The release changes only the legacy frontend Hosting bundle. The v2 Supabase authorization path remains separate and was not modified. Existing user sessions in other Chrome tabs were not used as evidence; the login result above came from a clean incognito session.</p>
+  </main>
+</body>
+</html>
