@@ -20,6 +20,7 @@ export const AuthProvider = ({ children }) => {
   const adminEmails = [
     'info@hkflal.com',
     'kazaffong@hkflal.com',
+    'account@hkflal.com',
     'crystal@magicliving.com.hk'
   ];
 
@@ -27,10 +28,6 @@ export const AuthProvider = ({ children }) => {
     'arrivals@hkflal.com',
     'cashlui@hkflal.com'
   ];
-
-  const login = (email, password) => {
-    return signInWithEmailAndPassword(auth, email, password);
-  };
 
   const logout = () => {
     return signOut(auth);
@@ -63,6 +60,22 @@ export const AuthProvider = ({ children }) => {
   const isAuthorized = (user) => {
     const role = getUserRole(user);
     return role === 'admin' || role === 'editor';
+  };
+
+  // Firebase can authenticate an account that this application must not
+  // expose. Reject that case here instead of letting the UI silently redirect
+  // the user back to the login page.
+  const login = async (email, password) => {
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+
+    if (!isAuthorized(credential.user)) {
+      await signOut(auth);
+      const error = new Error('Authenticated account is not authorised for this application.');
+      error.code = 'auth/unauthorized-account';
+      throw error;
+    }
+
+    return credential;
   };
 
   // Check if user can access a specific page
@@ -126,4 +139,4 @@ export const AuthProvider = ({ children }) => {
       {!loading && children}
     </AuthContext.Provider>
   );
-}; 
+};

@@ -25,12 +25,9 @@ export default function Login() {
     try {
       setError('');
       setLoading(true);
+      // AuthContext validates the role. The effect above redirects only after
+      // onAuthStateChanged has updated currentUser, avoiding stale state here.
       await login(email, password);
-      
-      // The useEffect above will handle the redirect based on user role
-      // But we can also handle it here for immediate feedback
-      const defaultPage = getDefaultPage();
-      router.push(defaultPage);
     } catch (error) {
       // More specific error messages
       let errorMessage = 'Failed to sign in. Please check your credentials.';
@@ -39,17 +36,24 @@ export default function Login() {
         errorMessage = 'No account found with this email address.';
       } else if (error.code === 'auth/wrong-password') {
         errorMessage = 'Incorrect password.';
+      } else if (error.code === 'auth/invalid-credential') {
+        errorMessage = '登入資料不正確，請確認電子郵件及密碼。';
       } else if (error.code === 'auth/invalid-email') {
         errorMessage = 'Invalid email address format.';
       } else if (error.code === 'auth/too-many-requests') {
         errorMessage = 'Too many failed attempts. Please try again later.';
+      } else if (error.code === 'auth/user-disabled') {
+        errorMessage = '此帳戶已停用，請聯絡管理員。';
+      } else if (error.code === 'auth/unauthorized-account') {
+        errorMessage = '帳戶已驗證，但未獲授權使用此系統，請聯絡管理員。';
       }
       
       setError(errorMessage);
       console.error('Login error:', error);
     }
-    
-    setLoading(false);
+    finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -122,4 +126,4 @@ export default function Login() {
       </div>
     </div>
   );
-} 
+}

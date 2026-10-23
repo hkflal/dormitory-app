@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Legacy admin account update — 2026-10-23</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: #f4f7fb; color: #182b49; }
+    main { max-width: 980px; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { margin: 0 0 8px; font-size: 32px; }
+    h2 { margin-top: 34px; font-size: 21px; }
+    p, li { color: #536987; line-height: 1.65; }
+    .summary { padding: 18px 20px; border: 1px solid #bfe4cf; background: #effaf3; border-radius: 12px; }
+    .status { font-weight: 750; color: #137a4a; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; background: #fff; border: 1px solid #d7e1ef; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid #e4ebf4; text-align: left; vertical-align: top; }
+    th { background: #eaf1fa; color: #344d70; }
+    a { color: #0d5bd7; font-weight: 650; }
+    code { background: #edf2f8; padding: 2px 5px; border-radius: 4px; color: #253e64; }
+    .nav { margin-bottom: 28px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav class="nav"><a href="index.html">← QA report index</a></nav>
+    <h1>Legacy admin account update</h1>
+    <p>Report date: 2026-10-23 · Source: <code>hkflal/dormitory-app</code> · Local branch: <code>codex/updated-version</code></p>
+
+    <section class="summary">
+      <p class="status">Result: local configuration change completed and build verified.</p>
+      <p><code>account@hkflal.com</code> was added once to the legacy Firebase app's explicit admin email allowlist. This does not create a Firebase Auth account, set a password, or change production data.</p>
+    </section>
+
+    <h2>Master contents table</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Version / topic</th><th>Verification status</th><th>Report</th></tr></thead>
+      <tbody>
+        <tr><td>2026-10-23</td><td>Legacy admin allowlist update</td><td class="status">Local build PASS; browser login NOT_RUN</td><td><a href="admin-account-access-2026-10-23.html">Current report</a></td></tr>
+      </tbody>
+    </table>
+
+    <h2>What changed</h2>
+    <ul>
+      <li>Fetched GitHub remote refs with <code>git fetch origin --prune</code>.</li>
+      <li>Confirmed local <code>HEAD</code>, local <code>main</code>, and <code>origin/main</code> all point to <code>fb38656</code>; no newer remote commit was available.</li>
+      <li>Added the requested email to <code>contexts/AuthContext.js</code>.</li>
+      <li>Preserved the pre-existing untracked local <code>AGENTS.md</code> and <code>config.md</code>.</li>
+    </ul>
+
+    <h2>Evidence and limits</h2>
+    <table>
+      <thead><tr><th>Check</th><th>Result</th><th>Evidence / limitation</th></tr></thead>
+      <tbody>
+        <tr><td>Source assertion</td><td class="status">PASS</td><td>The email occurs exactly once under <code>adminEmails</code>; the role branch still uses that list.</td></tr>
+        <tr><td>Legacy production build</td><td class="status">PASS</td><td><code>npm run build</code> compiled and exported 21 static routes. Browserslist reported an old-data warning only.</td></tr>
+        <tr><td>Whitespace check</td><td class="status">PASS</td><td><code>git diff --check</code> passed.</td></tr>
+        <tr><td>Browser login</td><td>NOT_RUN</td><td>No password was supplied; this task did not authorize a production Firebase login.</td></tr>
+        <tr><td>Firebase Auth account existence</td><td>UNKNOWN</td><td>The allowlist does not prove that the account exists in Firebase Auth.</td></tr>
+        <tr><td>Firebase data mutation</td><td>NOT_RUN / none</td><td>No Firestore, Storage, Auth, migration, seed, or deployment write was performed.</td></tr>
+        <tr><td>UI before/after screenshots</td><td>NOT_APPLICABLE</td><td>No UI markup or visual styling changed.</td></tr>
+        <tr><td>Commit / push / deployment</td><td>NOT_RUN</td><td>Changes remain local and were not pushed to GitHub or deployed.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Technical details</h2>
+    <p>The v2 app uses Supabase <code>profiles.role</code>, which is a separate authorization path. This legacy allowlist update does not make the same email an admin in v2. A v2 role change would require an explicit isolated Supabase project target and a separate readback.</p>
+  </main>
+</body>
+</html>

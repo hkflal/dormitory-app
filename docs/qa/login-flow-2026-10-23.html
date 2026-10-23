@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Legacy login diagnosis and local repair — 2026-10-23</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: #f4f7fb; color: #182b49; }
+    main { max-width: 980px; margin: 0 auto; padding: 48px 24px 72px; }
+    h1 { margin: 0 0 8px; font-size: 32px; }
+    h2 { margin-top: 34px; font-size: 21px; }
+    p, li { color: #536987; line-height: 1.65; }
+    .summary { padding: 18px 20px; border: 1px solid #bfe4cf; background: #effaf3; border-radius: 12px; }
+    .warning { padding: 18px 20px; border: 1px solid #f1d08b; background: #fff8e8; border-radius: 12px; }
+    .status { font-weight: 750; color: #137a4a; }
+    .not-run { font-weight: 750; color: #9a5a00; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; background: #fff; border: 1px solid #d7e1ef; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid #e4ebf4; text-align: left; vertical-align: top; }
+    th { background: #eaf1fa; color: #344d70; }
+    a { color: #0d5bd7; font-weight: 650; }
+    code { background: #edf2f8; padding: 2px 5px; border-radius: 4px; color: #253e64; }
+    .nav { margin-bottom: 28px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav class="nav"><a href="index.html">← QA report index</a></nav>
+    <h1>Legacy login diagnosis and local repair</h1>
+    <p>Report date: 2026-10-23 · Source: <code>hkflal/dormitory-app</code> · Local branch: <code>codex/updated-version</code></p>
+
+    <section class="summary">
+      <p class="status">Result: the supplied account and password work against Firebase Auth in the fixed local build.</p>
+      <p>The local browser reached <code>/</code>, displayed the signed-in email, and exposed the admin navigation. The hosted Firebase Hosting build is still the old release, so production remains unfixed until an explicitly approved push/deploy.</p>
+    </section>
+
+    <h2>Master contents table</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Version / topic</th><th>Verification status</th><th>Report</th></tr></thead>
+      <tbody>
+        <tr><td>2026-10-23</td><td>Legacy login diagnosis and local repair</td><td class="status">Local QA PASS; hosted production old; no push/deploy</td><td><a href="login-flow-2026-10-23.html">Current report</a></td></tr>
+        <tr><td>2026-10-23</td><td>Legacy admin allowlist update</td><td class="status">Local build PASS; browser login NOT_RUN</td><td><a href="admin-account-access-2026-10-23.html">Historical report</a></td></tr>
+      </tbody>
+    </table>
+
+    <h2>Diagnosis</h2>
+    <p>The live hosted bundle was inspected without changing it. Its deployed role allowlist contained the older admin emails but not <code>account@hkflal.com</code>. The local source had the requested email, but that source had not been deployed. Separately, the login page called <code>getDefaultPage()</code> immediately after <code>await login()</code>; at that moment the React <code>currentUser</code> state can still be null, producing a silent <code>/login</code> redirect.</p>
+    <p>That combination explains the symptom: Firebase can accept the credentials, but the old frontend can classify the account as unauthorised and give no useful message. It is not evidence that the password is wrong.</p>
+
+    <h2>Changes made locally</h2>
+    <ul>
+      <li>Kept <code>account@hkflal.com</code> in the exact-match admin allowlist.</li>
+      <li>Made <code>login()</code> reject authenticated but unauthorised accounts, sign them out, and return <code>auth/unauthorized-account</code>.</li>
+      <li>Removed the immediate post-login redirect based on stale React state; the existing auth-state effect now redirects after <code>currentUser</code> is updated.</li>
+      <li>Added visible handling for <code>auth/invalid-credential</code>, disabled accounts, and unauthorised accounts.</li>
+      <li>Added the regression plan and source check at <code>docs/login-flow-test-plan.md</code> and <code>scripts/qa-login-flow.cjs</code>.</li>
+    </ul>
+
+    <h2>Evidence</h2>
+    <table>
+      <thead><tr><th>Check</th><th>Result</th><th>Evidence / limitation</th></tr></thead>
+      <tbody>
+        <tr><td>Pre-fix regression check</td><td class="status">PASS (expected red)</td><td>Before the repair, the check failed on stale redirect, missing unauthorised path, and missing invalid-credential handling.</td></tr>
+        <tr><td>Post-fix source regression</td><td class="status">PASS</td><td><code>node scripts/qa-login-flow.cjs</code> returned <code>LOGIN_FLOW_QA_PASS</code>.</td></tr>
+        <tr><td>Production build</td><td class="status">PASS</td><td><code>npm run build</code> compiled and exported 21 static routes; only the existing Browserslist stale-data warning appeared.</td></tr>
+        <tr><td>Whitespace check</td><td class="status">PASS</td><td><code>git diff --check</code> passed.</td></tr>
+        <tr><td>Hosted production reproduction</td><td class="not-run">FAIL / old release</td><td>Browser submission stayed on the live login page without a visible error. The live bundle inspection confirmed that the new email is absent from the deployed allowlist.</td></tr>
+        <tr><td>Local browser login</td><td class="status">PASS</td><td>Using the supplied account through <code>http://127.0.0.1:3000/login/</code> reached <code>http://127.0.0.1:3000/</code>; the page showed the account email and admin navigation links.</td></tr>
+        <tr><td>Firebase data mutation</td><td class="status">NONE</td><td>No Firestore, Storage, Auth-user creation, migration, seed, or deployment write was performed. The browser test only authenticated an existing account.</td></tr>
+        <tr><td>Wrong-password retry</td><td class="not-run">NOT_RUN</td><td>Not repeated to avoid unnecessary Firebase failed-attempt throttling; the user already observed that path returns an error.</td></tr>
+        <tr><td>UI before/after screenshots</td><td class="not-run">NOT_APPLICABLE</td><td>No layout or styling was changed; the browser accessibility/screenshot evidence was captured during the local functional test.</td></tr>
+        <tr><td>Commit / push / deployment</td><td class="not-run">NOT_RUN</td><td>Changes remain local on <code>codex/updated-version</code>. The live site will remain old until an explicit release decision.</td></tr>
+      </tbody>
+    </table>
+
+    <section class="warning">
+      <p><strong>Next release step:</strong> review the local result at <code>http://127.0.0.1:3000/login/</code>. If accepted, the next controlled action is to commit this isolated branch, push it, and deploy Hosting, followed by one non-destructive production login smoke test. Until then, do not treat the live Firebase Hosting site as fixed.</p>
+    </section>
+
+    <h2>Technical details</h2>
+    <p>The deployed live login page was fetched from <code>dormitory-management-6c1a5.web.app</code>. The live <code>_app</code> chunk contained the old admin emails and did not contain <code>account@hkflal.com</code>. The local app continues to use the legacy Firebase project configuration; no production database document or Storage object was touched.</p>
+  </main>
+</body>
+</html>
